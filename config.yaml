@@ -52,7 +52,8 @@ pair_selector_mode: "all_within_distance"
 
 # ── CSV 字段 ─────────────────────────────────────────
 # 旧文件缺少 search_point_id 时会在加载时自动补 "unknown"
-fieldnames: ["pano_id", "lat", "lon", "heading", "pitch", "roll", "date", "search_point", "search_point_id"]
+# step_index: 0 = anchor cluster 成员；±N = 沿 forward/backward heading 走的第 N 步；空 = 旧/random 抓取
+fieldnames: ["pano_id", "lat", "lon", "heading", "pitch", "roll", "date", "search_point", "search_point_id", "step_index"]
 
 # ── Tile 下载 ─────────────────────────────────────────
 tile_timeout: 20

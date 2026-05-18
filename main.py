@@ -147,6 +147,7 @@ def build_info_row(
     search_point: Tuple[float, float] | None = None,
     *,
     search_point_id: str = LEGACY_SEARCH_POINT_ID,
+    step_index: int | None = None,
 ) -> dict:
     return {
         "pano_id": pano.pano_id,
@@ -158,6 +159,7 @@ def build_info_row(
         "date": pano.date,
         "search_point": format_search_point(search_point),
         "search_point_id": search_point_id,
+        "step_index": "" if step_index is None else step_index,
     }
 
 
@@ -173,8 +175,9 @@ def download_missing_panorama(
     search_point: Tuple[float, float] | None = None,
     *,
     search_point_id: str = LEGACY_SEARCH_POINT_ID,
+    step_index: int | None = None,
 ) -> bool:
-    row = build_info_row(pano, search_point, search_point_id=search_point_id)
+    row = build_info_row(pano, search_point, search_point_id=search_point_id, step_index=step_index)
     panoPath.mkdir(parents=True, exist_ok=True)
     img_path = panoPath / f"{pano.pano_id}.png"
     if img_path.exists():
@@ -449,6 +452,7 @@ def _walk_sequence(
     target_new: int,
     current_added: int,
     seen_ids: set[str],
+    direction_sign: int = 1,
 ) -> int:
     """Extend a sequence by stepping along the road in a single direction.
 
@@ -472,8 +476,10 @@ def _walk_sequence(
     cur_lat, cur_lon = anchor.lat, anchor.lon
     heading = float(initial_heading)
     added_local = 0
+    step_idx = 0  # physical step counter from anchor along this direction
 
     for _ in range(max_extra):
+        step_idx += 1
         next_lat, next_lon = step_lat_lon(cur_lat, cur_lon, heading, step_meters)
         try:
             neighbors = search_panoramas(lat=next_lat, lon=next_lon)
@@ -503,12 +509,14 @@ def _walk_sequence(
                 session,
                 seed_search_point,
                 search_point_id=search_point_id,
+                step_index=direction_sign * step_idx,
             ):
                 added_local += 1
                 write_info_records(records)
                 log.info(
-                    "Sequence walk +1 (%d total): pano_id=%s search_point_id=%s heading=%.1f",
-                    current_added + added_local, candidate.pano_id, search_point_id, heading,
+                    "Sequence walk +1 (%d total): pano_id=%s search_point_id=%s step=%+d heading=%.1f",
+                    current_added + added_local, candidate.pano_id, search_point_id,
+                    direction_sign * step_idx, heading,
                 )
                 if current_added + added_local >= target_new:
                     return added_local
@@ -602,11 +610,12 @@ def fetch_random_sequence_panoramas(
                         session,
                         (lat, lon),
                         search_point_id=search_point_id,
+                        step_index=0,
                     ):
                         added += 1
                         write_info_records(records)
                         log.info(
-                            "Sequence crawl +1 (%d/%d): pano_id=%s search_point_id=%s",
+                            "Sequence crawl +1 (%d/%d): pano_id=%s search_point_id=%s step=0",
                             added, target_new, pano.pano_id, search_point_id,
                         )
                 except Exception as e:
@@ -623,12 +632,14 @@ def fetch_random_sequence_panoramas(
                 # direction re-downloads anchor or each other's discoveries.
                 seen_ids: set[str] = {p.pano_id for p in cluster}
                 base_heading = float(anchor.heading or 0.0)
-                walk_directions = [base_heading]
+                # Pair each walk heading with a direction_sign so step_index in
+                # the persisted record reflects forward (+N) vs backward (-N).
+                walk_directions: list[tuple[float, int]] = [(base_heading, +1)]
                 if walk_bidirectional:
-                    walk_directions.append((base_heading + 180.0) % 360.0)
+                    walk_directions.append(((base_heading + 180.0) % 360.0, -1))
 
                 remaining_budget = max(0, max_sequence_length - len(cluster))
-                for direction in walk_directions:
+                for direction, direction_sign in walk_directions:
                     if added >= target_new or remaining_budget <= 0:
                         break
                     walked = _walk_sequence(
@@ -643,6 +654,7 @@ def fetch_random_sequence_panoramas(
                         target_new=target_new,
                         current_added=added,
                         seen_ids=seen_ids,
+                        direction_sign=direction_sign,
                     )
                     added += walked
                     remaining_budget -= walked

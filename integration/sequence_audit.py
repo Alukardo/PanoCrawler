@@ -37,6 +37,7 @@ class SequenceMember:
     heading: float | None
     date: str
     order: int
+    step_index: int | None = None
 
 
 @dataclass
@@ -89,6 +90,12 @@ def load_sequences(csv_path: Path) -> dict[str, SequenceReport]:
             except ValueError:
                 heading = None
 
+            step_raw = (row.get("step_index") or "").strip()
+            try:
+                step_index = int(step_raw) if step_raw else None
+            except ValueError:
+                step_index = None
+
             member = SequenceMember(
                 pano_id=pano_id,
                 lat=lat,
@@ -96,6 +103,7 @@ def load_sequences(csv_path: Path) -> dict[str, SequenceReport]:
                 heading=heading,
                 date=(row.get("date") or "").strip(),
                 order=idx,
+                step_index=step_index,
             )
             report = sequences.setdefault(search_point_id, SequenceReport(search_point_id=search_point_id))
             report.members.append(member)
@@ -105,8 +113,14 @@ def load_sequences(csv_path: Path) -> dict[str, SequenceReport]:
 
 
 def sort_members(members: list[SequenceMember]) -> list[SequenceMember]:
-    """Return ``members`` in walk order (by ``order``) — preserves the original
-    discovery sequence emitted by ``fetch_random_sequence_panoramas``."""
+    """Return ``members`` in walk order.
+
+    Prefer ``step_index`` (physical position from anchor: ..., -2, -1, 0, +1,
+    +2, ...) when populated for *all* members; otherwise fall back to discovery
+    ``order`` so legacy CSVs without ``step_index`` still audit cleanly.
+    """
+    if all(m.step_index is not None for m in members):
+        return sorted(members, key=lambda m: m.step_index)  # type: ignore[arg-type,return-value]
     return sorted(members, key=lambda m: m.order)
 
 

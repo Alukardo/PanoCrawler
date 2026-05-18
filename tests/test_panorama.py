@@ -670,6 +670,7 @@ class TestFetchPanoramas:
                 "date": "2022-05",
                 "search_point": "[25.000000, 121.500000]",
                 "search_point_id": main.LEGACY_SEARCH_POINT_ID,
+                "step_index": "",
             },
             {
                 "pano_id": "new",
@@ -681,6 +682,7 @@ class TestFetchPanoramas:
                 "date": "2023-07",
                 "search_point": "[25.000000, 121.500000]",
                 "search_point_id": main.LEGACY_SEARCH_POINT_ID,
+                "step_index": "",
             },
         ]
         assert len(downloaded) == 1
@@ -1197,6 +1199,58 @@ class TestSequenceCrawl:
             "之前过度防御错误地禁掉了这条合法路径"
         )
         assert downloaded == ["current_step_1", "current_step_2", "current_step_3"]
+
+    def test_walk_sequence_writes_signed_step_index(self, monkeypatch):
+        """direction_sign should make _walk_sequence persist +N (forward) or -N (backward)."""
+        captured: list[int | None] = []
+        counter = {"n": 0}
+
+        def fake_search(lat, lon):
+            counter["n"] += 1
+            return [Panorama(pano_id=f"p{counter['n']}", lat=lat, lon=lon, heading=0.0, date=None)]
+
+        def fake_download(pano, records, session, search_point, **kwargs):
+            captured.append(kwargs.get("step_index"))
+            return True
+
+        monkeypatch.setattr(main, "search_panoramas", fake_search)
+        monkeypatch.setattr(main, "download_missing_panorama", fake_download)
+        monkeypatch.setattr(main, "write_info_records", lambda _records: None)
+        monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+
+        anchor = Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date=None)
+
+        # Forward walk: +1, +2, +3
+        main._walk_sequence(
+            anchor=anchor, initial_heading=0.0, search_point_id="anchor",
+            records={}, session=None, seed_search_point=(0.0, 0.0),
+            max_extra=3, step_meters=8.0, target_new=10, current_added=0,
+            seen_ids={"anchor"}, direction_sign=+1,
+        )
+        # Backward walk (fresh state): -1, -2, -3
+        counter["n"] = 100
+        main._walk_sequence(
+            anchor=anchor, initial_heading=180.0, search_point_id="anchor",
+            records={}, session=None, seed_search_point=(0.0, 0.0),
+            max_extra=3, step_meters=8.0, target_new=10, current_added=0,
+            seen_ids={"anchor"}, direction_sign=-1,
+        )
+        assert captured == [1, 2, 3, -1, -2, -3]
+
+    def test_build_info_row_persists_step_index(self):
+        pano = Panorama(pano_id="x", lat=1.0, lon=2.0, heading=0.0, date="2023-04")
+        # Anchor cluster: step 0
+        row_anchor = main.build_info_row(pano, (1.0, 2.0), search_point_id="x", step_index=0)
+        assert row_anchor["step_index"] == 0
+        # Forward step
+        row_fwd = main.build_info_row(pano, (1.0, 2.0), search_point_id="x", step_index=2)
+        assert row_fwd["step_index"] == 2
+        # Backward step
+        row_bwd = main.build_info_row(pano, (1.0, 2.0), search_point_id="x", step_index=-3)
+        assert row_bwd["step_index"] == -3
+        # Legacy / random crawl: empty string
+        row_legacy = main.build_info_row(pano, (1.0, 2.0), search_point_id="x")
+        assert row_legacy["step_index"] == ""
 
     def test_step_lat_lon_moves_north_and_east(self):
         # 8 m due north → only latitude changes.
@@ -1769,6 +1823,37 @@ class TestSequenceAudit:
         captured = capsys.readouterr()
         assert "not found" in captured.err
 
+    def test_audit_sorts_by_step_index_when_present(self, tmp_path):
+        """When step_index is populated for every member, sort_members must
+        order them by step_index (-N ... 0 ... +N), regardless of CSV row order."""
+        # Deliberately scramble row order: anchor mid-file, mixed forward/backward.
+        info_file = self._make_info_csv(
+            tmp_path,
+            [
+                {"pano_id": "fwd2", "lat": "0.0001438", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "2"},
+                {"pano_id": "bwd1", "lat": "-0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "-1"},
+                {"pano_id": "anchor", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "0"},
+                {"pano_id": "fwd1", "lat": "0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "1"},
+            ],
+        )
+        report = sequence_audit.run_audit(info_file)
+        seq = report["sequences"][0]
+        # Expected physical order: bwd1 (-1) -> anchor (0) -> fwd1 (+1) -> fwd2 (+2)
+        assert seq["pano_ids"] == ["bwd1", "anchor", "fwd1", "fwd2"]
+
+    def test_audit_falls_back_to_discovery_order_without_step_index(self, tmp_path):
+        """Legacy CSV without step_index should still work: order by row index."""
+        info_file = self._make_info_csv(
+            tmp_path,
+            [
+                {"pano_id": "first", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq"},
+                {"pano_id": "second", "lat": "0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq"},
+            ],
+        )
+        report = sequence_audit.run_audit(info_file)
+        seq = report["sequences"][0]
+        assert seq["pano_ids"] == ["first", "second"]
+
 
 class TestProcessData:
     def test_load_records_skips_invalid_rows_and_parses_optional_fields(self, tmp_path, caplog):
@@ -1996,6 +2081,23 @@ class TestSameSequencePairSelector:
         by_id = {r.pano_id: r for r in records}
         assert by_id["a"].search_point_id == "anchor"
         assert by_id["legacy"].search_point_id == training_pairs_module.LEGACY_SEARCH_POINT_ID
+
+    def test_load_records_parses_step_index(self, tmp_path):
+        """step_index must round-trip: 0 anchor / +N forward / -N backward / blank legacy."""
+        metadata_path = tmp_path / "info.csv"
+        metadata_path.write_text(
+            "pano_id,lat,lon,heading,pitch,roll,date,search_point,search_point_id,step_index\n"
+            "anchor,1.0,2.0,90.0,0.0,0.0,2023-04,,seqA,0\n"
+            "fwd2,1.0001,2.0,90.0,0.0,0.0,2023-04,,seqA,2\n"
+            "bwd1,0.9999,2.0,90.0,0.0,0.0,2023-04,,seqA,-1\n"
+            "legacy,3.0,4.0,90.0,0.0,0.0,2020-01,,,\n",
+            encoding="utf-8",
+        )
+        by_id = {r.pano_id: r for r in training_pairs_module.load_records(metadata_path)}
+        assert by_id["anchor"].step_index == 0
+        assert by_id["fwd2"].step_index == 2
+        assert by_id["bwd1"].step_index == -1
+        assert by_id["legacy"].step_index is None
 
     def test_build_training_pairs_honors_pair_selector_mode_config(self, tmp_path, monkeypatch):
         """Config dispatch: same_sequence mode skips cross-sequence pairs end-to-end."""

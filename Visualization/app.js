@@ -172,9 +172,18 @@
       date: row.date || "",
       search_point: row.search_point || "",
       search_point_id: (row.search_point_id || LEGACY_SEARCH_POINT_ID).trim() || LEGACY_SEARCH_POINT_ID,
+      step_index: parseStepIndex(row.step_index),
       order: index,
       metadata: row
     };
+  }
+
+  function parseStepIndex(raw) {
+    if (raw === undefined || raw === null) return null;
+    const text = String(raw).trim();
+    if (!text) return null;
+    const n = Number(text);
+    return Number.isFinite(n) ? Math.trunc(n) : null;
   }
 
   function parseSearchPoint(value) {
@@ -559,6 +568,12 @@
     const idDisplay = (!point.search_point_id || point.search_point_id === LEGACY_SEARCH_POINT_ID)
       ? "—"
       : point.search_point_id;
+    let stepDisplay = "—";
+    if (Number.isInteger(point.step_index)) {
+      if (point.step_index === 0) stepDisplay = "0 (anchor)";
+      else if (point.step_index > 0) stepDisplay = `+${point.step_index} (forward)`;
+      else stepDisplay = `${point.step_index} (backward)`;
+    }
     const rows = [
       { label: "Pano ID", value: point.pano_id || "-" },
       { label: "地点", value: `${formatCoord(point.lat)}, ${formatCoord(point.lon)}` },
@@ -566,7 +581,8 @@
       { label: "Heading", value: point.heading || "-" },
       { label: "Pitch", value: point.pitch || "-" },
       { label: "Roll", value: point.roll || "-" },
-      { label: "Search Point ID", value: idDisplay }
+      { label: "Search Point ID", value: idDisplay },
+      { label: "Step", value: stepDisplay }
     ];
     return `
       <article class="download-card">

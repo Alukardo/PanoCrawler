@@ -45,6 +45,7 @@ class PanoramaRecord:
     roll: float | None = None
     date: str | None = None
     search_point_id: str = LEGACY_SEARCH_POINT_ID
+    step_index: int | None = None
 
     @classmethod
     def from_row(cls, row: dict[str, str | None]) -> "PanoramaRecord":
@@ -61,6 +62,7 @@ class PanoramaRecord:
             roll=parse_optional_float(row.get("roll")),
             date=(row.get("date") or "").strip() or None,
             search_point_id=search_point_id,
+            step_index=parse_optional_int(row.get("step_index")),
         )
 
 
@@ -71,6 +73,15 @@ def parse_optional_float(value: str | None) -> float | None:
     if not value:
         return None
     return float(value)
+
+
+def parse_optional_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    return int(value)
 
 
 class DistanceMetric(Protocol):

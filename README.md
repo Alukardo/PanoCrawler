@@ -43,8 +43,17 @@ GOOGLE_API_KEY=你的Google_API_Key
 
 ### CSV schema
 
-`info.csv` 字段：`pano_id, lat, lon, heading, pitch, roll, date, search_point, search_point_id`。
+`info.csv` 字段：`pano_id, lat, lon, heading, pitch, roll, date, search_point, search_point_id, step_index`。
 旧文件缺少 `search_point_id` 时，加载会自动补 `"unknown"`，下次写入即升级到新 schema。Sequence 模式记录会写入共享的 `search_point_id`（anchor pano_id，与该搜索点一一对应）。
+
+`step_index` 表示该 pano 在 sequence 内的物理步序：
+
+- `0` — anchor cluster 成员（含 anchor 自身、search 直接命中的同 search-point 同 date 邻居）
+- `+N` — 沿 anchor heading 走的第 N 步（forward walk）
+- `-N` — 沿 anchor heading + 180° 走的第 N 步（backward walk）
+- 空 — random_incremental 旧抓取或缺失字段
+
+排序时优先用 `step_index`（如 `integration/sequence_audit.py:sort_members`），缺失时回退到 CSV 行序。
 
 ## 使用
 
