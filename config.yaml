@@ -26,8 +26,13 @@ sequence_crawl_max_searches: 2000
 sequence_walk_enabled: true
 # 双向 walk：从 anchor 朝前 / 朝后各走一次，序列长度上限按 sequence_max_length 共享。
 sequence_walk_bidirectional: true
-sequence_max_length: 12
+sequence_max_length: 20
 sequence_step_meters: 8.0
+# Max real-world distance (m) from one step to the next candidate. When GSV's
+# nearest same-date pano sits beyond this radius (commonly across a block or
+# intersection) the walk stops in that direction. Keeps adjacent-frame
+# transitions semantically coherent — close panos overlap most of the scene.
+sequence_max_step_distance: 12.0
 
 # ── Maps Tile API ────────────────────────────────────
 # api_key should be configured via environment variable GOOGLE_API_KEY
@@ -48,7 +53,7 @@ horizontal_redundancy_mad_threshold: 5.0
 # all_within_distance        — 历史默认：仅按距离阈值配对
 # same_sequence              — 仅在同一 search_point_id 内全两两配对（跨视角同 session）
 # same_sequence_and_distance — 同 search_point_id 且通过距离阈值（最严格）
-pair_selector_mode: "all_within_distance"
+pair_selector_mode: "same_sequence_and_distance"
 
 # ── CSV 字段 ─────────────────────────────────────────
 # 旧文件缺少 search_point_id 时会在加载时自动补 "unknown"

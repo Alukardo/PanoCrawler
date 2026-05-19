@@ -53,6 +53,12 @@ SEQUENCE_WALK_ENABLED = bool(_cfg.get("sequence_walk_enabled", True))
 SEQUENCE_WALK_BIDIRECTIONAL = bool(_cfg.get("sequence_walk_bidirectional", True))
 SEQUENCE_MAX_LENGTH = int(_cfg.get("sequence_max_length", 12))
 SEQUENCE_STEP_METERS = float(_cfg.get("sequence_step_meters", 8.0))
+# Hard cap on real-world distance from current step to the next candidate.
+# When GSV's nearest same-date pano sits beyond this radius (commonly across a
+# block / intersection / overpass), the candidate is rejected and the walk
+# stops in that direction — keeps adjacent-frame transitions semantically
+# coherent (close panos share most of the scene) and saves wasted downloads.
+SEQUENCE_MAX_STEP_DISTANCE = float(_cfg.get("sequence_max_step_distance", 12.0))
 
 # Legacy / random_incremental rows lack a true sequence; persist a sentinel
 # so downstream consumers can distinguish them from real sequences.
@@ -415,6 +421,21 @@ def step_lat_lon(lat: float, lon: float, heading_deg: float, distance_m: float) 
     return math.degrees(new_lat), math.degrees(new_lon)
 
 
+def haversine_meters(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> float:
+    """Great-circle distance in meters between two lat/lon points.
+
+    Uses the haversine formula on a spherical Earth (``EARTH_RADIUS_METERS``).
+    Accurate to a few meters at sub-kilometer scales — plenty for the 5–50 m
+    inter-step distances used by sequence-mode walks.
+    """
+    la1, lo1 = math.radians(a_lat), math.radians(a_lon)
+    la2, lo2 = math.radians(b_lat), math.radians(b_lon)
+    dla = la2 - la1
+    dlo = lo2 - lo1
+    h = math.sin(dla / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin(dlo / 2) ** 2
+    return 2 * EARTH_RADIUS_METERS * math.asin(math.sqrt(h))
+
+
 def _select_sequence_neighbor(
     neighbors: Iterable[Panorama],
     *,
@@ -453,6 +474,7 @@ def _walk_sequence(
     current_added: int,
     seen_ids: set[str],
     direction_sign: int = 1,
+    max_step_distance: float | None = None,
 ) -> int:
     """Extend a sequence by stepping along the road in a single direction.
 
@@ -495,6 +517,21 @@ def _walk_sequence(
         if candidate is None:
             log.info("Sequence walk: no same-date neighbor at (%.6f, %.6f); stopping", next_lat, next_lon)
             return added_local
+
+        # Hard cap on real-world distance from the previous step. GSV's nearest
+        # same-date neighbor occasionally sits 50-80m away (across a block or
+        # intersection); for adjacent-frame transition training those panos
+        # depict a different scene, so reject and stop the walk here.
+        if max_step_distance is not None:
+            gap_m = haversine_meters(cur_lat, cur_lon, candidate.lat, candidate.lon)
+            if gap_m > max_step_distance:
+                log.info(
+                    "Sequence walk stop at step %+d: candidate %s is %.1fm from previous "
+                    "(>%.1fm cap); search_point_id=%s",
+                    direction_sign * step_idx, candidate.pano_id, gap_m,
+                    max_step_distance, search_point_id,
+                )
+                return added_local
 
         seen_ids.add(candidate.pano_id)
         if candidate.pano_id in records and (panoPath / f"{candidate.pano_id}.png").exists():
@@ -543,6 +580,7 @@ def fetch_random_sequence_panoramas(
     walk_bidirectional: bool | None = None,
     max_sequence_length: int = SEQUENCE_MAX_LENGTH,
     step_meters: float = SEQUENCE_STEP_METERS,
+    max_step_distance: float | None = SEQUENCE_MAX_STEP_DISTANCE,
 ) -> int:
     """Crawl panoramas grouped into capture sessions.
 
@@ -655,6 +693,7 @@ def fetch_random_sequence_panoramas(
                         current_added=added,
                         seen_ids=seen_ids,
                         direction_sign=direction_sign,
+                        max_step_distance=max_step_distance,
                     )
                     added += walked
                     remaining_budget -= walked

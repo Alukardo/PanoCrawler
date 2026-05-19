@@ -35,11 +35,12 @@ GOOGLE_API_KEY=你的Google_API_Key
 - `random_crawl_target_new` / `random_crawl_max_searches` — 随机模式新增目标与最大搜索次数
 - `sequence_crawl_target_new` / `sequence_crawl_max_searches` — Sequence 模式上限
 - `sequence_walk_enabled` / `sequence_walk_bidirectional` / `sequence_max_length` / `sequence_step_meters` — 是否沿 heading 步进扩链、是否同时朝前后两侧走、最大序列长度、每步距离（米）；每步使用候选 pano 自身 heading，可跟随弯道
+- `sequence_max_step_distance` — 走到下一帧的真实地表距离上限（米）。GSV 的最近 same-date 邻居偶尔会落到 50–80 m 外（跨街区/路口/高架桥），此时 walk 在该方向**立即停止**，避免相邻帧实际跨越场景，保障"相邻全景过渡"任务的语义连贯性；同时省下无意义的 tile 下载
 - `skip_low_pano_search` / `min_panos_per_search` — 搜索结果过少时跳过该点
 - `images_root` / `images_dir` / `metadata_path` — 输出路径
 - `google_api_daily_quota` / `google_api_daily_soft_limit` — 日配额上限
 - `metadata_cache_path` / `metadata_cache_ttl_seconds` — Metadata API 缓存路径与 TTL
-- `pair_selector_mode` — 训练对配对策略：`all_within_distance`（默认） / `same_sequence`（仅同 session 全两两） / `same_sequence_and_distance`（同 session 且通过距离阈值）
+- `pair_selector_mode` — 训练对配对策略：`all_within_distance`（仅按距离阈值跨 sequence 配对） / `same_sequence`（仅同 session 全两两） / `same_sequence_and_distance`（同 session 且通过距离阈值，**当前默认**，最严格，与 `sequence_max_step_distance` 双层防护）
 
 ### CSV schema
 

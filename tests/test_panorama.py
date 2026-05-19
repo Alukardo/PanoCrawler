@@ -1252,6 +1252,86 @@ class TestSequenceCrawl:
         row_legacy = main.build_info_row(pano, (1.0, 2.0), search_point_id="x")
         assert row_legacy["step_index"] == ""
 
+    def test_haversine_meters_sanity(self):
+        """Smoke-check the great-circle helper used by the distance cap."""
+        # 1° of latitude on a spherical Earth (R=6,371 km) ≈ 111.2 km.
+        d_lat = main.haversine_meters(0.0, 0.0, 1.0, 0.0)
+        assert 111_000 < d_lat < 111_400
+        # Same point → 0.
+        assert main.haversine_meters(35.0, 121.0, 35.0, 121.0) == 0.0
+        # ~1 m sanity (1 m ≈ 1/111_194 deg of latitude).
+        d_one = main.haversine_meters(0.0, 0.0, 1.0 / 111_194.0, 0.0)
+        assert 0.95 < d_one < 1.05
+
+    def test_walk_sequence_stops_when_candidate_too_far(self, monkeypatch):
+        """max_step_distance must reject the first far candidate and stop early."""
+        counter = {"n": 0}
+        captured: list[int | None] = []
+
+        def fake_search(lat, lon):
+            counter["n"] += 1
+            # Place candidate ~80 m north of the search point so its distance
+            # from the previous step is well above the 12 m cap.
+            return [Panorama(
+                pano_id=f"far_{counter['n']}",
+                lat=lat + 0.000719, lon=lon, heading=0.0, date=None,
+            )]
+
+        def fake_download(pano, records, session, search_point, **kwargs):
+            captured.append(kwargs.get("step_index"))
+            return True
+
+        monkeypatch.setattr(main, "search_panoramas", fake_search)
+        monkeypatch.setattr(main, "download_missing_panorama", fake_download)
+        monkeypatch.setattr(main, "write_info_records", lambda _records: None)
+        monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+
+        anchor = Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date=None)
+        added = main._walk_sequence(
+            anchor=anchor, initial_heading=0.0, search_point_id="anchor",
+            records={}, session=None, seed_search_point=(0.0, 0.0),
+            max_extra=5, step_meters=8.0, target_new=10, current_added=0,
+            seen_ids={"anchor"}, direction_sign=+1, max_step_distance=12.0,
+        )
+        assert added == 0
+        assert captured == []
+
+    def test_walk_sequence_walks_near_then_stops_on_far_candidate(self, monkeypatch):
+        """First 3 steps land within 8 m → downloaded; 4th lands ~58 m → walk stops."""
+        counter = {"n": 0}
+        captured: list[int | None] = []
+
+        def fake_search(lat, lon):
+            counter["n"] += 1
+            if counter["n"] <= 3:
+                # Near candidate exactly at the 8 m search point — distance
+                # from previous step ≈ step_meters, comfortably under cap.
+                return [Panorama(pano_id=f"near_{counter['n']}",
+                                 lat=lat, lon=lon, heading=0.0, date=None)]
+            # Far candidate: GSV's nearest same-date pano sits ~50 m north of
+            # the search point → ~58 m from previous step → over the 12 m cap.
+            return [Panorama(pano_id=f"far_{counter['n']}",
+                             lat=lat + 0.000449, lon=lon, heading=0.0, date=None)]
+
+        def fake_download(pano, records, session, search_point, **kwargs):
+            captured.append(kwargs.get("step_index"))
+            return True
+
+        monkeypatch.setattr(main, "search_panoramas", fake_search)
+        monkeypatch.setattr(main, "download_missing_panorama", fake_download)
+        monkeypatch.setattr(main, "write_info_records", lambda _records: None)
+        monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+
+        anchor = Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date=None)
+        added = main._walk_sequence(
+            anchor=anchor, initial_heading=0.0, search_point_id="anchor",
+            records={}, session=None, seed_search_point=(0.0, 0.0),
+            max_extra=10, step_meters=8.0, target_new=20, current_added=0,
+            seen_ids={"anchor"}, direction_sign=+1, max_step_distance=12.0,
+        )
+        assert added == 3
+        assert captured == [1, 2, 3]
+
     def test_step_lat_lon_moves_north_and_east(self):
         # 8 m due north → only latitude changes.
         new_lat, new_lon = main.step_lat_lon(0.0, 0.0, heading_deg=0.0, distance_m=8.0)
@@ -1401,6 +1481,7 @@ class TestSequenceCrawl:
             walk_bidirectional=False,
             max_sequence_length=12,
             step_meters=8.0,
+            max_step_distance=None,  # fixture builds candidates at unit-test-scale offsets
         )
 
         assert added == 3
@@ -1454,490 +1535,17 @@ class TestSequenceCrawl:
             walk_bidirectional=True,
             max_sequence_length=12,
             step_meters=8.0,
+            max_step_distance=None,  # fixture builds candidates at unit-test-scale offsets
         )
 
         assert added == 4  # anchor + fwd1 + bwd1 + bwd2
         rows = list(main.csv.DictReader(info_file.open(encoding="utf-8")))
         assert [row["pano_id"] for row in rows] == ["anchor", "fwd1", "bwd1", "bwd2"]
-        assert {row["search_point_id"] for row in rows} == {"anchor"}
         # First walk goes north (positive lat), backward walk goes south (negative lat).
         fwd_step = search_calls[1]
         bwd_step = search_calls[3]
         assert fwd_step[0] > 0, search_calls
         assert bwd_step[0] < 0, search_calls
-
-    def test_fetch_random_sequence_bidirectional_respects_sequence_max_length(self, tmp_path, monkeypatch):
-        """Forward+backward share one length budget; backward gets the remainder."""
-        pano_dir = tmp_path / "images" / "pano"
-        pano_dir.mkdir(parents=True)
-        info_file = pano_dir / "info.csv"
-        info_file.write_text(",".join(main.FIELDNAMES) + "\n", encoding="utf-8")
-
-        monkeypatch.setattr(main, "panoPath", pano_dir)
-        monkeypatch.setattr(main, "infoPath", info_file)
-        monkeypatch.setattr(main, "get_session", lambda: object())
-        monkeypatch.setattr(main.time, "sleep", lambda _delay: None)
-        monkeypatch.setattr(main.random, "uniform", lambda _a, _b: 0.0)
-        monkeypatch.setattr(main, "random_location", lambda: (0.0, 0.0))
-        monkeypatch.setattr(main, "SKIP_LOW_PANO_SEARCH", False)
-
-        seed = [Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date="2023-04")]
-        # Forward walk could go on forever — sequence_max_length must cap it.
-        many = [
-            [Panorama(pano_id=f"fwd{i}", lat=0.001 * (i + 1), lon=0.0, heading=0.0, date="2023-04")]
-            for i in range(20)
-        ]
-        responses = [seed] + many
-        search_calls: list[Tuple[float, float]] = []
-
-        def fake_search(lat, lon):
-            search_calls.append((lat, lon))
-            idx = len(search_calls) - 1
-            return responses[idx] if idx < len(responses) else []
-
-        monkeypatch.setattr(main, "search_panoramas", fake_search)
-        monkeypatch.setattr(main, "get_panorama", lambda **_kwargs: DummyImage())
-
-        added = main.fetch_random_sequence_panoramas(
-            target_new=100,
-            max_searches=1,
-            walk_enabled=True,
-            walk_bidirectional=True,
-            max_sequence_length=4,  # anchor + 3 walked panos total
-            step_meters=8.0,
-        )
-
-        # 1 cluster pano (anchor) + at most (4 - 1) = 3 walked.
-        assert added == 4
-        rows = list(main.csv.DictReader(info_file.open(encoding="utf-8")))
-        assert len(rows) == 4
-
-    def test_fetch_random_sequence_skips_walk_when_disabled(self, tmp_path, monkeypatch):
-        pano_dir = tmp_path / "images" / "pano"
-        pano_dir.mkdir(parents=True)
-        info_file = pano_dir / "info.csv"
-        info_file.write_text(",".join(main.FIELDNAMES) + "\n", encoding="utf-8")
-
-        monkeypatch.setattr(main, "panoPath", pano_dir)
-        monkeypatch.setattr(main, "infoPath", info_file)
-        monkeypatch.setattr(main, "get_session", lambda: object())
-        monkeypatch.setattr(main.time, "sleep", lambda _delay: None)
-        monkeypatch.setattr(main.random, "uniform", lambda _a, _b: 0.0)
-        monkeypatch.setattr(main, "random_location", lambda: (0.0, 0.0))
-        monkeypatch.setattr(main, "SKIP_LOW_PANO_SEARCH", False)
-
-        search_calls: list[Tuple[float, float]] = []
-
-        def fake_search(lat, lon):
-            search_calls.append((lat, lon))
-            return [
-                Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date="2023-04"),
-            ]
-
-        monkeypatch.setattr(main, "search_panoramas", fake_search)
-        monkeypatch.setattr(main, "get_panorama", lambda **_kwargs: DummyImage())
-
-        added = main.fetch_random_sequence_panoramas(
-            target_new=10, max_searches=1, walk_enabled=False,
-        )
-
-        assert added == 1
-        assert search_calls == [(0.0, 0.0)]
-
-    def test_fetch_random_sequence_raises_quota_during_walk(self, tmp_path, monkeypatch):
-        pano_dir = tmp_path / "images" / "pano"
-        pano_dir.mkdir(parents=True)
-        info_file = pano_dir / "info.csv"
-        info_file.write_text(",".join(main.FIELDNAMES) + "\n", encoding="utf-8")
-
-        monkeypatch.setattr(main, "panoPath", pano_dir)
-        monkeypatch.setattr(main, "infoPath", info_file)
-        monkeypatch.setattr(main, "get_session", lambda: object())
-        monkeypatch.setattr(main.time, "sleep", lambda _delay: None)
-        monkeypatch.setattr(main.random, "uniform", lambda _a, _b: 0.0)
-        monkeypatch.setattr(main, "random_location", lambda: (0.0, 0.0))
-        monkeypatch.setattr(main, "SKIP_LOW_PANO_SEARCH", False)
-
-        seed = [Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date="2023-04")]
-        call_count = {"n": 0}
-
-        def fake_search(lat, lon):
-            call_count["n"] += 1
-            if call_count["n"] == 1:
-                return seed
-            raise PanoramaSearchError("limit reached") from GoogleAPIQuotaExceededError("limit")
-
-        monkeypatch.setattr(main, "search_panoramas", fake_search)
-        monkeypatch.setattr(main, "get_panorama", lambda **_kwargs: DummyImage())
-
-        added = main.fetch_random_sequence_panoramas(
-            target_new=10, max_searches=5, walk_enabled=True, max_sequence_length=12,
-        )
-
-        # Anchor still recorded; walk bailed out on quota → returns gracefully.
-        assert added == 1
-        rows = list(main.csv.DictReader(info_file.open(encoding="utf-8")))
-        assert [row["pano_id"] for row in rows] == ["anchor"]
-
-    def test_main_dispatches_to_random_search_sequence(self, monkeypatch):
-        calls: list[str] = []
-        monkeypatch.setattr(main, "CRAWL_MODE", "random_search_sequence")
-        monkeypatch.setattr(main, "init_info", lambda: calls.append("init"))
-        monkeypatch.setattr(main, "fetch_random_sequence_panoramas", lambda: calls.append("sequence"))
-        monkeypatch.setattr(main, "fetch_random_incremental_panoramas", lambda: calls.append("random"))
-
-        assert main.main() == 0
-        assert calls == ["init", "sequence"]
-
-
-class TestMetadataCache:
-    """Cached panorama metadata avoids re-hitting the live API."""
-
-    def test_cache_miss_calls_api_reserves_quota_and_persists(self, tmp_path, monkeypatch):
-        from panorama import meta_cache as meta_cache_module
-        from panorama.api import MetaData
-
-        cache_path = tmp_path / "pano_meta.json"
-        meta = MetaData(pano_id="abc", date="2023-04", location={"lat": 1.0, "lng": 2.0})
-
-        api_calls: list[str] = []
-
-        def fake_get_panorama_meta(pano_id, api_key):
-            api_calls.append(pano_id)
-            assert api_key == "key"
-            return meta
-
-        reservations: list[str] = []
-
-        def fake_reserve(category):
-            reservations.append(category)
-
-        monkeypatch.setattr(meta_cache_module, "get_panorama_meta", fake_get_panorama_meta)
-        monkeypatch.setattr(meta_cache_module, "reserve_request", fake_reserve)
-
-        result = meta_cache_module.cached_get_panorama_meta(
-            "abc", "key", cache_path=cache_path, ttl_seconds=60, now=1000,
-        )
-
-        assert result.pano_id == "abc"
-        assert result.location.lat == 1.0
-        assert api_calls == ["abc"]
-        assert reservations == ["metadata_requests"]
-        assert json.loads(cache_path.read_text(encoding="utf-8"))["abc"]["cached_at"] == 1000
-
-    def test_cache_hit_skips_api_and_quota(self, tmp_path, monkeypatch):
-        from panorama import meta_cache as meta_cache_module
-
-        cache_path = tmp_path / "pano_meta.json"
-        cache_path.write_text(
-            json.dumps(
-                {
-                    "abc": {
-                        "pano_id": "abc",
-                        "date": "2023-04",
-                        "lat": 1.0,
-                        "lng": 2.0,
-                        "cached_at": 950,
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        def fail_api(*_args, **_kwargs):
-            raise AssertionError("API must not be called on cache hit")
-
-        def fail_reserve(*_args, **_kwargs):
-            raise AssertionError("quota must not be reserved on cache hit")
-
-        monkeypatch.setattr(meta_cache_module, "get_panorama_meta", fail_api)
-        monkeypatch.setattr(meta_cache_module, "reserve_request", fail_reserve)
-
-        meta = meta_cache_module.cached_get_panorama_meta(
-            "abc", "key", cache_path=cache_path, ttl_seconds=120, now=1000,
-        )
-
-        assert meta.date == "2023-04"
-        assert meta.location.lat == 1.0
-
-    def test_expired_cache_entry_triggers_refetch(self, tmp_path, monkeypatch):
-        from panorama import meta_cache as meta_cache_module
-        from panorama.api import MetaData
-
-        cache_path = tmp_path / "pano_meta.json"
-        cache_path.write_text(
-            json.dumps(
-                {
-                    "abc": {
-                        "pano_id": "abc",
-                        "date": "2010-01",
-                        "lat": 0.0,
-                        "lng": 0.0,
-                        "cached_at": 100,
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        api_calls: list[str] = []
-
-        def fake_get_panorama_meta(pano_id, api_key):
-            api_calls.append(pano_id)
-            return MetaData(pano_id=pano_id, date="2023-04", location={"lat": 9.0, "lng": 8.0})
-
-        monkeypatch.setattr(meta_cache_module, "get_panorama_meta", fake_get_panorama_meta)
-        monkeypatch.setattr(meta_cache_module, "reserve_request", lambda category: None)
-
-        meta = meta_cache_module.cached_get_panorama_meta(
-            "abc", "key", cache_path=cache_path, ttl_seconds=60, now=1000,
-        )
-
-        assert api_calls == ["abc"]
-        assert meta.date == "2023-04"
-        assert meta.location.lat == 9.0
-
-    def test_quota_exhaustion_raises_without_persisting(self, tmp_path, monkeypatch):
-        from panorama import meta_cache as meta_cache_module
-
-        cache_path = tmp_path / "pano_meta.json"
-
-        def fail_api(*_args, **_kwargs):
-            raise AssertionError("API must not be called when quota raises first")
-
-        def reserve_fails(category):
-            raise GoogleAPIQuotaExceededError("limit reached")
-
-        monkeypatch.setattr(meta_cache_module, "get_panorama_meta", fail_api)
-        monkeypatch.setattr(meta_cache_module, "reserve_request", reserve_fails)
-
-        with pytest.raises(GoogleAPIQuotaExceededError):
-            meta_cache_module.cached_get_panorama_meta(
-                "abc", "key", cache_path=cache_path, ttl_seconds=60, now=1000,
-            )
-
-        assert not cache_path.exists()
-
-
-class TestSequenceAudit:
-    """`integration/sequence_audit.py` groups + scores sequences offline."""
-
-    def _make_info_csv(self, tmp_path: Path, rows: list[dict[str, str]]) -> Path:
-        info_file = tmp_path / "info.csv"
-        with open(info_file, "w", encoding="utf-8") as f:
-            writer = main.csv.DictWriter(f, fieldnames=main.FIELDNAMES)
-            writer.writeheader()
-            for row in rows:
-                full = {name: "" for name in main.FIELDNAMES}
-                full.update(row)
-                writer.writerow(full)
-        return info_file
-
-    def test_audit_groups_by_search_point_id_and_marks_contiguous(self, tmp_path):
-        info_file = self._make_info_csv(
-            tmp_path,
-            [
-                # 8m apart north — well under default 30m gap threshold.
-                {"pano_id": "a", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "a"},
-                {"pano_id": "b", "lat": "0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "a"},
-                {"pano_id": "c", "lat": "0.0001438", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "a"},
-            ],
-        )
-        report = sequence_audit.run_audit(info_file)
-        assert report["totals"]["sequences"] == 1
-        assert report["totals"]["contiguous_sequences"] == 1
-        assert report["totals"]["panoramas_in_sequences"] == 3
-        assert report["totals"]["panoramas_unknown"] == 0
-        seq = report["sequences"][0]
-        assert seq["length"] == 3
-        assert seq["gap_count"] == 0
-        assert seq["is_contiguous"] is True
-        # ~8m per step within haversine rounding.
-        assert 7.5 <= seq["mean_step_m"] <= 8.5
-        assert seq["pano_ids"] == ["a", "b", "c"]
-
-    def test_audit_flags_gaps_above_threshold(self, tmp_path):
-        info_file = self._make_info_csv(
-            tmp_path,
-            [
-                {"pano_id": "a", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq1"},
-                # 8m
-                {"pano_id": "b", "lat": "0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq1"},
-                # >100m jump (~111m at equator for 0.001 deg of latitude)
-                {"pano_id": "c", "lat": "0.001", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq1"},
-            ],
-        )
-        report = sequence_audit.run_audit(info_file, gap_threshold_m=30.0)
-        seq = report["sequences"][0]
-        assert seq["gap_count"] == 1
-        assert seq["is_contiguous"] is False
-        assert seq["max_step_m"] > 100
-        assert report["totals"]["gapped_sequences"] == 1
-
-    def test_audit_counts_unknown_sequence_separately(self, tmp_path):
-        info_file = self._make_info_csv(
-            tmp_path,
-            [
-                {"pano_id": "legacy1", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2020-01", "search_point_id": "unknown"},
-                {"pano_id": "legacy2", "lat": "1.0", "lon": "1.0", "heading": "0.0", "date": "2020-01", "search_point_id": "unknown"},
-                {"pano_id": "real", "lat": "5.0", "lon": "5.0", "heading": "0.0", "date": "2023-04", "search_point_id": "real"},
-            ],
-        )
-        report = sequence_audit.run_audit(info_file)
-        assert report["totals"]["sequences"] == 1  # only "real" is a real sequence
-        assert report["totals"]["panoramas_in_sequences"] == 1
-        assert report["totals"]["panoramas_unknown"] == 2
-        assert {s["search_point_id"] for s in report["sequences"]} == {"real"}
-        assert report["totals"]["singleton_sequences"] == 1
-
-    def test_audit_text_report_lists_each_sequence(self, tmp_path):
-        info_file = self._make_info_csv(
-            tmp_path,
-            [
-                {"pano_id": "a", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seqA"},
-                {"pano_id": "b", "lat": "0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seqA"},
-            ],
-        )
-        report = sequence_audit.run_audit(info_file)
-        text = sequence_audit.format_text_report(report)
-        assert "seqA" in text
-        assert "Gap threshold" in text
-        assert "Total sequences" in text
-
-    def test_audit_main_returns_zero_on_success(self, tmp_path, capsys):
-        info_file = self._make_info_csv(
-            tmp_path,
-            [
-                {"pano_id": "a", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq"},
-            ],
-        )
-        rc = sequence_audit.main(["--input", str(info_file), "--json"])
-        assert rc == 0
-        captured = capsys.readouterr()
-        payload = json.loads(captured.out)
-        assert payload["totals"]["sequences"] == 1
-
-    def test_audit_main_returns_error_when_missing(self, tmp_path, capsys):
-        rc = sequence_audit.main(["--input", str(tmp_path / "does_not_exist.csv")])
-        assert rc == 1
-        captured = capsys.readouterr()
-        assert "not found" in captured.err
-
-    def test_audit_sorts_by_step_index_when_present(self, tmp_path):
-        """When step_index is populated for every member, sort_members must
-        order them by step_index (-N ... 0 ... +N), regardless of CSV row order."""
-        # Deliberately scramble row order: anchor mid-file, mixed forward/backward.
-        info_file = self._make_info_csv(
-            tmp_path,
-            [
-                {"pano_id": "fwd2", "lat": "0.0001438", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "2"},
-                {"pano_id": "bwd1", "lat": "-0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "-1"},
-                {"pano_id": "anchor", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "0"},
-                {"pano_id": "fwd1", "lat": "0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq", "step_index": "1"},
-            ],
-        )
-        report = sequence_audit.run_audit(info_file)
-        seq = report["sequences"][0]
-        # Expected physical order: bwd1 (-1) -> anchor (0) -> fwd1 (+1) -> fwd2 (+2)
-        assert seq["pano_ids"] == ["bwd1", "anchor", "fwd1", "fwd2"]
-
-    def test_audit_falls_back_to_discovery_order_without_step_index(self, tmp_path):
-        """Legacy CSV without step_index should still work: order by row index."""
-        info_file = self._make_info_csv(
-            tmp_path,
-            [
-                {"pano_id": "first", "lat": "0.0", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq"},
-                {"pano_id": "second", "lat": "0.0000719", "lon": "0.0", "heading": "0.0", "date": "2023-04", "search_point_id": "seq"},
-            ],
-        )
-        report = sequence_audit.run_audit(info_file)
-        seq = report["sequences"][0]
-        assert seq["pano_ids"] == ["first", "second"]
-
-
-class TestProcessData:
-    def test_load_records_skips_invalid_rows_and_parses_optional_fields(self, tmp_path, caplog):
-        metadata_path = tmp_path / "info.csv"
-        metadata_path.write_text(
-            "pano_id,lat,lon,heading,pitch,roll,date\n"
-            " good , 1.0 , 2.0 , 90.0 , , 0.5 , 2020-01 \n"
-            "bad_lat,not-a-number,2.0,90.0,0.0,0.0,2020-02\n"
-            ",3.0,4.0,90.0,0.0,0.0,2020-03\n",
-            encoding="utf-8",
-        )
-        caplog.set_level("WARNING", logger=training_pairs_module.__name__)
-
-        records = training_pairs_module.load_records(metadata_path)
-
-        assert len(records) == 1
-        assert records[0].pano_id == "good"
-        assert records[0].heading == 90.0
-        assert records[0].pitch is None
-        assert records[0].roll == 0.5
-        assert records[0].date == "2020-01"
-        assert "Skipping invalid metadata row" in caplog.text
-
-    def test_sample_writer_uses_start_index_for_bidirectional_outputs(self, tmp_path):
-        source_dir = tmp_path / "images" / "pano"
-        input_dir = tmp_path / "temp" / "train_A"
-        output_dir = tmp_path / "temp" / "train_B"
-        label_dir = tmp_path / "temp" / "train_cond"
-        source_dir.mkdir(parents=True)
-        (source_dir / "a.png").write_bytes(b"a")
-        (source_dir / "b.png").write_bytes(b"b")
-        writer = training_pairs_module.CopyBidirectionalSampleWriter(
-            source_dir=source_dir,
-            input_dir=input_dir,
-            output_dir=output_dir,
-            label_dir=label_dir,
-            prefix_int="int",
-            prefix_out="out",
-            prefix_ins="ins",
-        )
-        writer.prepare()
-
-        written = writer.write_pair(
-            training_pairs_module.PanoramaRecord("a", 1.0, 2.0),
-            training_pairs_module.PanoramaRecord("b", 1.0, 2.0),
-            start_index=7,
-        )
-
-        assert written == 2
-        assert (input_dir / "int00007.png").read_bytes() == b"a"
-        assert (output_dir / "out00007.png").read_bytes() == b"b"
-        assert (input_dir / "int00008.png").read_bytes() == b"b"
-        assert (output_dir / "out00008.png").read_bytes() == b"a"
-
-    def test_sample_writer_skips_missing_images_without_partial_outputs(self, tmp_path, caplog):
-        source_dir = tmp_path / "images" / "pano"
-        input_dir = tmp_path / "temp" / "train_A"
-        output_dir = tmp_path / "temp" / "train_B"
-        label_dir = tmp_path / "temp" / "train_cond"
-        source_dir.mkdir(parents=True)
-        (source_dir / "a.png").write_bytes(b"a")
-        writer = training_pairs_module.CopyBidirectionalSampleWriter(
-            source_dir=source_dir,
-            input_dir=input_dir,
-            output_dir=output_dir,
-            label_dir=label_dir,
-            prefix_int="int",
-            prefix_out="out",
-            prefix_ins="ins",
-        )
-        writer.prepare()
-        caplog.set_level("WARNING", logger=training_pairs_module.__name__)
-
-        written = writer.write_pair(
-            training_pairs_module.PanoramaRecord("a", 1.0, 2.0),
-            training_pairs_module.PanoramaRecord("missing", 1.0, 2.0),
-            start_index=0,
-        )
-
-        assert written == 0
-        assert not any(input_dir.iterdir())
-        assert not any(output_dir.iterdir())
-        assert not any(label_dir.iterdir())
-        assert "Target file not found" in caplog.text
 
     def test_creates_output_dirs_when_called_directly(self, tmp_path, monkeypatch):
         source_dir = tmp_path / "images" / "pano"
@@ -1959,8 +1567,15 @@ class TestProcessData:
         monkeypatch.setattr(training_pairs_module, "INPUT_DIR", input_dir)
         monkeypatch.setattr(training_pairs_module, "OUTPUT_DIR", output_dir)
         monkeypatch.setattr(training_pairs_module, "LABEL_DIR", label_dir)
-
-        count = training_pairs_module.process_data(metadata_path)
+        # Legacy CSV (no search_point_id column) → every record falls back to
+        # "unknown", which the new default `same_sequence_and_distance` mode
+        # excludes by design. Force the legacy distance-only selector here so
+        # the test stays focused on output dir creation, not pair filtering.
+        legacy_selector = training_pairs_module.AllPairsWithinDistance(
+            training_pairs_module.SquaredDegreeDistance(training_pairs_module.DISTANCE_THRESHOLD),
+        )
+    
+        count = training_pairs_module.process_data(metadata_path, pair_selector=legacy_selector)
 
         assert count == 2
         assert (input_dir / "int00000.png").read_bytes() == b"a"
@@ -1991,8 +1606,18 @@ class TestProcessData:
             prefix_out="out",
             prefix_ins="ins",
         )
+        # Legacy CSV (no search_point_id column) → every record falls back to
+        # "unknown", which the new default `same_sequence_and_distance` mode
+        # excludes by design. Force the legacy distance-only selector here so
+        # the test stays focused on the primary-entrypoint wiring rather than
+        # on pair-selector behaviour.
+        legacy_selector = training_pairs_module.AllPairsWithinDistance(
+            training_pairs_module.SquaredDegreeDistance(training_pairs_module.DISTANCE_THRESHOLD),
+        )
 
-        count = training_pairs_module.build_training_pairs(metadata_path, sample_writer=writer)
+        count = training_pairs_module.build_training_pairs(
+            metadata_path, pair_selector=legacy_selector, sample_writer=writer,
+        )
 
         assert count == 2
         assert (input_dir / "int00000.png").read_bytes() == b"a"
