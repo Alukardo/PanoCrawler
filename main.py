@@ -59,6 +59,13 @@ SEQUENCE_STEP_METERS = float(_cfg.get("sequence_step_meters", 8.0))
 # stops in that direction — keeps adjacent-frame transitions semantically
 # coherent (close panos share most of the scene) and saves wasted downloads.
 SEQUENCE_MAX_STEP_DISTANCE = float(_cfg.get("sequence_max_step_distance", 12.0))
+# Number of attempts (including the first try) for downloading a single
+# walk-step candidate before giving up. Transient failures — a single tile
+# fetch error, an empty image, a quality-check reject — leave a gap in the
+# sequence's step_index that the distance-pair selector then has to filter
+# out. Retrying once or twice typically rescues those without measurably
+# inflating API cost. Quota errors short-circuit and never retry.
+SEQUENCE_DOWNLOAD_RETRIES = max(1, int(_cfg.get("sequence_download_retries", 2)))
 
 # Legacy / random_incremental rows lack a true sequence; persist a sentinel
 # so downstream consumers can distinguish them from real sequences.
@@ -539,28 +546,55 @@ def _walk_sequence(
             heading = float(candidate.heading) if candidate.heading is not None else heading
             continue
 
-        try:
-            if download_missing_panorama(
-                candidate,
-                records,
-                session,
-                seed_search_point,
-                search_point_id=search_point_id,
-                step_index=direction_sign * step_idx,
-            ):
-                added_local += 1
-                write_info_records(records)
-                log.info(
-                    "Sequence walk +1 (%d total): pano_id=%s search_point_id=%s step=%+d heading=%.1f",
-                    current_added + added_local, candidate.pano_id, search_point_id,
-                    direction_sign * step_idx, heading,
-                )
-                if current_added + added_local >= target_new:
-                    return added_local
-        except Exception as e:
-            if is_quota_error(e):
-                raise GoogleAPIQuotaExceededError(str(e)) from e
-            log.warning("  Sequence walk download failed [%s]: %s", candidate.pano_id, e)
+        # Retry the download for transient failures (single-tile fetch error,
+        # quality reject, network blip) so the sequence keeps a contiguous
+        # step_index. Quota errors propagate immediately. After all attempts
+        # fail we log a single warning and *continue the walk* — stopping on
+        # one bad pano would needlessly truncate otherwise good sequences.
+        last_err: Exception | None = None
+        download_added = False
+        for attempt in range(1, SEQUENCE_DOWNLOAD_RETRIES + 1):
+            try:
+                if download_missing_panorama(
+                    candidate,
+                    records,
+                    session,
+                    seed_search_point,
+                    search_point_id=search_point_id,
+                    step_index=direction_sign * step_idx,
+                ):
+                    download_added = True
+                last_err = None
+                break
+            except Exception as e:
+                if is_quota_error(e):
+                    raise GoogleAPIQuotaExceededError(str(e)) from e
+                last_err = e
+                if attempt < SEQUENCE_DOWNLOAD_RETRIES:
+                    log.info(
+                        "  Sequence walk download retry %d/%d at step %+d for %s: %s",
+                        attempt, SEQUENCE_DOWNLOAD_RETRIES,
+                        direction_sign * step_idx, candidate.pano_id, e,
+                    )
+                    time.sleep(random.uniform(MIN_DELAY, MAX_DELAY))
+
+        if download_added:
+            added_local += 1
+            write_info_records(records)
+            log.info(
+                "Sequence walk +1 (%d total): pano_id=%s search_point_id=%s step=%+d heading=%.1f",
+                current_added + added_local, candidate.pano_id, search_point_id,
+                direction_sign * step_idx, heading,
+            )
+            if current_added + added_local >= target_new:
+                return added_local
+        elif last_err is not None:
+            log.warning(
+                "Sequence walk skip at step %+d: download failed for %s after %d attempt(s) "
+                "(last error: %s); walk continues, expect step_index gap",
+                direction_sign * step_idx, candidate.pano_id,
+                SEQUENCE_DOWNLOAD_RETRIES, last_err,
+            )
 
         cur_lat, cur_lon = candidate.lat, candidate.lon
         # Roads bend — keep walking along the *candidate's* heading, not the

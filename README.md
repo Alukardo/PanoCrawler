@@ -36,6 +36,7 @@ GOOGLE_API_KEY=你的Google_API_Key
 - `sequence_crawl_target_new` / `sequence_crawl_max_searches` — Sequence 模式上限
 - `sequence_walk_enabled` / `sequence_walk_bidirectional` / `sequence_max_length` / `sequence_step_meters` — 是否沿 heading 步进扩链、是否同时朝前后两侧走、最大序列长度、每步距离（米）；每步使用候选 pano 自身 heading，可跟随弯道
 - `sequence_max_step_distance` — 走到下一帧的真实地表距离上限（米）。GSV 的最近 same-date 邻居偶尔会落到 50–80 m 外（跨街区/路口/高架桥），此时 walk 在该方向**立即停止**，避免相邻帧实际跨越场景，保障"相邻全景过渡"任务的语义连贯性；同时省下无意义的 tile 下载
+- `sequence_download_retries` — 单个 walk step 的下载尝试次数（含首次，默认 2）。瞬时失败（单 tile fetch error / 空图 / 质量 reject）会在 `step_index` 留下 gap，retry 1–2 次通常足以救回；配额错误立即 propagate 不 retry。失败 retry 用 `INFO`、彻底失败用 `WARNING` 记录 step / pano_id / 错误，方便事后审计
 - `skip_low_pano_search` / `min_panos_per_search` — 搜索结果过少时跳过该点
 - `images_root` / `images_dir` / `metadata_path` — 输出路径
 - `google_api_daily_quota` / `google_api_daily_soft_limit` — 日配额上限

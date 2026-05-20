@@ -1332,6 +1332,109 @@ class TestSequenceCrawl:
         assert added == 3
         assert captured == [1, 2, 3]
 
+    def test_walk_sequence_retries_transient_download_failure(self, monkeypatch):
+        """Attempt 1 raises a transient error; attempt 2 succeeds → step is recorded."""
+        counter = {"search": 0}
+        attempts: list[str] = []
+        captured: list[int | None] = []
+
+        def fake_search(lat, lon):
+            counter["search"] += 1
+            return [Panorama(pano_id=f"near_{counter['search']}",
+                             lat=lat, lon=lon, heading=0.0, date=None)]
+
+        def fake_download(pano, records, session, search_point, **kwargs):
+            attempts.append(pano.pano_id)
+            # First attempt at the very first walk step fails transiently.
+            if pano.pano_id == "near_1" and attempts.count("near_1") == 1:
+                raise PanoDownloadError("transient tile fetch error")
+            captured.append(kwargs.get("step_index"))
+            return True
+
+        monkeypatch.setattr(main, "search_panoramas", fake_search)
+        monkeypatch.setattr(main, "download_missing_panorama", fake_download)
+        monkeypatch.setattr(main, "write_info_records", lambda _records: None)
+        monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(main, "SEQUENCE_DOWNLOAD_RETRIES", 2)
+
+        anchor = Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date=None)
+        added = main._walk_sequence(
+            anchor=anchor, initial_heading=0.0, search_point_id="anchor",
+            records={}, session=None, seed_search_point=(0.0, 0.0),
+            max_extra=2, step_meters=8.0, target_new=10, current_added=0,
+            seen_ids={"anchor"}, direction_sign=+1, max_step_distance=None,
+        )
+        # Both steps end up downloaded — step+1 only after a retry.
+        assert added == 2
+        assert captured == [1, 2]
+        assert attempts.count("near_1") == 2  # initial + 1 retry
+        assert attempts.count("near_2") == 1
+
+    def test_walk_sequence_skips_step_after_all_retries_fail(self, monkeypatch):
+        """Persistent failure on one step leaves a step_index gap; walk continues."""
+        attempts = {"step1": 0}
+        counter = {"search": 0}
+        captured: list[int | None] = []
+
+        def fake_search(lat, lon):
+            counter["search"] += 1
+            return [Panorama(pano_id=f"near_{counter['search']}",
+                             lat=lat, lon=lon, heading=0.0, date=None)]
+
+        def fake_download(pano, records, session, search_point, **kwargs):
+            if pano.pano_id == "near_1":
+                attempts["step1"] += 1
+                raise PanoDownloadError("permanent tile failure")
+            captured.append(kwargs.get("step_index"))
+            return True
+
+        monkeypatch.setattr(main, "search_panoramas", fake_search)
+        monkeypatch.setattr(main, "download_missing_panorama", fake_download)
+        monkeypatch.setattr(main, "write_info_records", lambda _records: None)
+        monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(main, "SEQUENCE_DOWNLOAD_RETRIES", 2)
+
+        anchor = Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date=None)
+        added = main._walk_sequence(
+            anchor=anchor, initial_heading=0.0, search_point_id="anchor",
+            records={}, session=None, seed_search_point=(0.0, 0.0),
+            max_extra=3, step_meters=8.0, target_new=10, current_added=0,
+            seen_ids={"anchor"}, direction_sign=+1, max_step_distance=None,
+        )
+        # step+1 retried twice and skipped; walk continued to +2 and +3.
+        assert attempts["step1"] == 2
+        assert added == 2
+        assert captured == [2, 3]
+
+    def test_walk_sequence_quota_error_short_circuits_retry(self, monkeypatch):
+        """A quota error on attempt 1 must propagate without retrying."""
+        call_count = {"n": 0}
+
+        def fake_search(lat, lon):
+            return [Panorama(pano_id="quota_pano", lat=lat, lon=lon,
+                             heading=0.0, date=None)]
+
+        def fake_download(pano, records, session, search_point, **kwargs):
+            call_count["n"] += 1
+            raise GoogleAPIQuotaExceededError("daily quota exceeded")
+
+        monkeypatch.setattr(main, "search_panoramas", fake_search)
+        monkeypatch.setattr(main, "download_missing_panorama", fake_download)
+        monkeypatch.setattr(main, "write_info_records", lambda _records: None)
+        monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(main, "SEQUENCE_DOWNLOAD_RETRIES", 3)
+
+        anchor = Panorama(pano_id="anchor", lat=0.0, lon=0.0, heading=0.0, date=None)
+        with pytest.raises(GoogleAPIQuotaExceededError):
+            main._walk_sequence(
+                anchor=anchor, initial_heading=0.0, search_point_id="anchor",
+                records={}, session=None, seed_search_point=(0.0, 0.0),
+                max_extra=5, step_meters=8.0, target_new=10, current_added=0,
+                seen_ids={"anchor"}, direction_sign=+1, max_step_distance=None,
+            )
+        # download was called exactly once — retry path was bypassed.
+        assert call_count["n"] == 1
+
     def test_step_lat_lon_moves_north_and_east(self):
         # 8 m due north → only latitude changes.
         new_lat, new_lon = main.step_lat_lon(0.0, 0.0, heading_deg=0.0, distance_m=8.0)

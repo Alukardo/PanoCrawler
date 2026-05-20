@@ -33,6 +33,10 @@ sequence_step_meters: 8.0
 # intersection) the walk stops in that direction. Keeps adjacent-frame
 # transitions semantically coherent — close panos overlap most of the scene.
 sequence_max_step_distance: 12.0
+# 单个 walk step 的下载尝试次数（含首次）。瞬时失败（单 tile fetch error、
+# 空图、质量检查 reject）会在 step_index 里留下 gap，retry 1-2 次通常足以
+# 救回，配额错误永远不会 retry 直接 propagate。
+sequence_download_retries: 2
 
 # ── Maps Tile API ────────────────────────────────────
 # api_key should be configured via environment variable GOOGLE_API_KEY

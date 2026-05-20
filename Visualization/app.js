@@ -535,15 +535,11 @@
       elements.detailPanel.innerHTML = `<p class="detail-empty">点击地球上的搜索点查看对应下载点列表。</p>`;
       return;
     }
-    const idLabel = (target.search_point_id && target.search_point_id !== LEGACY_SEARCH_POINT_ID)
-      ? target.search_point_id
-      : (Number.isInteger(target.displayIndex) ? `#${target.displayIndex}` : "");
-    const titleSuffix = idLabel ? ` ${escapeHtml(idLabel)}` : "";
     elements.detailPanel.innerHTML = `
       <div class="panel-title-row">
         <div>
           <p class="detail-type">Downloaded Panoramas</p>
-          <h2 class="detail-name">下载点列表${titleSuffix}</h2>
+          <h2 class="detail-name">下载点列表</h2>
         </div>
       </div>
       ${downloadCards(target.downloads || [])}
