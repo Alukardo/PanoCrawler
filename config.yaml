@@ -52,6 +52,10 @@ prefix_ins: "ins"
 black_threshold: 15
 bottom_black_edge_ratio: 0.05
 horizontal_redundancy_mad_threshold: 5.0
+# none    — 不做任何姿态调整
+# heading — 只做 heading 水平环绕对齐（历史低风险基线）
+# full    — heading + pitch + roll 一次性球面重投影（实验）
+panorama_orientation_mode: "none"
 
 # ── 训练对配对 ──────────────────────────────────────
 # all_within_distance        — 历史默认：仅按距离阈值配对

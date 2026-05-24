@@ -36,12 +36,21 @@ from panorama.download import (
     MapsTileAPIDownloader,
 )
 from panorama.download import Tile
+from panorama.panorama_transform import (
+    PanoramaTransformer,
+    apply_heading_adjustment,
+    apply_metadata_orientation_adjustment,
+    apply_orientation_adjustment,
+    heading_shift_pixels,
+    horizontal_wrap_shift,
+    metadata_pitch_delta_degrees,
+    metadata_roll_delta_degrees,
+    orientation_rotation_matrix,
+)
 from panorama.process_images import crop_black_edge_from_image, detect_and_crop_black_edge
 from panorama.quality import (
-    apply_heading_adjustment,
     bottom_black_edge_ratio,
     build_quality_metrics,
-    heading_shift_pixels,
     sharpness_score,
 )
 from panorama.quota import GoogleAPIQuotaExceededError, GoogleAPIUsageError
@@ -313,6 +322,13 @@ class TestEulerAnglesToRotationMatrix:
 
 
 class TestQualityMetrics:
+    def _gradient_panorama(self, size=(16, 8)):
+        img = Image.new("RGB", size)
+        for y in range(size[1]):
+            for x in range(size[0]):
+                img.putpixel((x, y), ((x * 17) % 256, (y * 29) % 256, ((x + y) * 11) % 256))
+        return img
+
     def test_bottom_black_edge_ratio_detects_bottom_bar(self):
         img = Image.new("RGB", (100, 50), color=(255, 255, 255))
         img.paste(Image.new("RGB", (100, 10), color=(0, 0, 0)), (0, 40))
@@ -336,12 +352,138 @@ class TestQualityMetrics:
             (20, 0, 0),
         ]
 
-    def test_quality_metrics_reports_perfect_heading_alignment(self):
+    def test_panorama_transformer_none_mode_skips_orientation_adjustment(self):
+        img = Image.new("RGB", (4, 1))
+        img.putpixel((0, 0), (10, 0, 0))
+        img.putpixel((1, 0), (20, 0, 0))
+        img.putpixel((2, 0), (30, 0, 0))
+        img.putpixel((3, 0), (40, 0, 0))
+        transformer = PanoramaTransformer(orientation_mode="none")
+
+        adjusted = transformer.transform(img, heading=180, pitch=95.0, roll=359.0)
+
+        assert adjusted is not img
+        assert [adjusted.getpixel((x, 0)) for x in range(4)] == [
+            (10, 0, 0),
+            (20, 0, 0),
+            (30, 0, 0),
+            (40, 0, 0),
+        ]
+
+    def test_panorama_transformer_heading_mode_matches_heading_adjustment(self):
+        img = self._gradient_panorama(size=(16, 8))
+        transformer = PanoramaTransformer(orientation_mode="heading")
+
+        adjusted = transformer.transform(img, heading=90.0, pitch=95.0, roll=359.0)
+        expected = apply_heading_adjustment(img, 90.0)
+
+        assert np.array_equal(np.asarray(adjusted), np.asarray(expected))
+
+    def test_panorama_transformer_full_mode_matches_metadata_orientation_adjustment(self):
+        img = self._gradient_panorama(size=(16, 8))
+        transformer = PanoramaTransformer(orientation_mode="full")
+
+        adjusted = transformer.transform(img, heading=90.0, pitch=95.0, roll=359.0)
+        expected = apply_metadata_orientation_adjustment(img, heading=90.0, pitch=95.0, roll=359.0)
+
+        assert np.array_equal(np.asarray(adjusted), np.asarray(expected))
+
+    def test_panorama_transformer_reads_orientation_mode_config(self):
+        transformer = PanoramaTransformer.from_config({"panorama_orientation_mode": "full"})
+
+        assert transformer.orientation_mode == "full"
+
+    def test_panorama_transformer_keeps_legacy_heading_alignment_config(self):
+        disabled = PanoramaTransformer.from_config({"panorama_heading_alignment_enabled": False})
+        enabled = PanoramaTransformer.from_config({"panorama_heading_alignment_enabled": True})
+
+        assert disabled.orientation_mode == "none"
+        assert enabled.orientation_mode == "heading"
+
+    def test_panorama_transformer_rejects_invalid_orientation_mode(self):
+        with pytest.raises(ValueError, match="orientation mode"):
+            PanoramaTransformer(orientation_mode="pitch_only")
+
+    def test_metadata_pitch_and_roll_deltas_are_normalized(self):
+        assert metadata_pitch_delta_degrees(None) == 0.0
+        assert metadata_pitch_delta_degrees(90.0) == 0.0
+        assert metadata_pitch_delta_degrees(95.5) == pytest.approx(5.5)
+        assert metadata_roll_delta_degrees(None) == 0.0
+        assert metadata_roll_delta_degrees(0.0) == 0.0
+        assert metadata_roll_delta_degrees(359.0) == pytest.approx(-1.0)
+        assert metadata_roll_delta_degrees(7.0) == pytest.approx(7.0)
+
+    def test_orientation_rotation_matrix_is_valid_rotation(self):
+        matrix = orientation_rotation_matrix(heading=35.0, pitch_delta=-4.0, roll_delta=3.0)
+
+        np.testing.assert_allclose(matrix.T @ matrix, np.eye(3), atol=1e-12)
+        assert np.linalg.det(matrix) == pytest.approx(1.0)
+
+    def test_orientation_adjustment_identity_preserves_pixels(self):
+        img = self._gradient_panorama()
+
+        adjusted = apply_orientation_adjustment(img, resample="nearest")
+
+        assert np.array_equal(np.asarray(adjusted), np.asarray(img))
+
+    def test_orientation_adjustment_pure_heading_matches_wrap_shift(self):
+        img = self._gradient_panorama(size=(16, 8))
+
+        adjusted = apply_orientation_adjustment(img, heading=90.0, resample="nearest")
+        expected = horizontal_wrap_shift(img, heading_shift_pixels(img.width, 90.0))
+
+        assert np.array_equal(np.asarray(adjusted), np.asarray(expected))
+
+    def test_orientation_adjustment_pure_heading_matches_wrap_shift_with_bilinear(self):
+        img = self._gradient_panorama(size=(16, 8))
+
+        adjusted = apply_orientation_adjustment(img, heading=90.0, resample="bilinear")
+        expected = horizontal_wrap_shift(img, heading_shift_pixels(img.width, 90.0))
+
+        assert np.array_equal(np.asarray(adjusted), np.asarray(expected))
+
+    def test_orientation_adjustment_pitch_roll_is_nontrivial_and_keeps_size(self):
+        img = self._gradient_panorama(size=(32, 16))
+
+        adjusted = apply_orientation_adjustment(img, pitch_delta=5.0, roll_delta=-3.0, resample="bilinear")
+
+        assert adjusted.size == img.size
+        assert not np.array_equal(np.asarray(adjusted), np.asarray(img))
+
+    def test_metadata_orientation_adjustment_uses_pitch_and_roll_normalization(self):
+        img = self._gradient_panorama(size=(16, 8))
+
+        from_metadata = apply_metadata_orientation_adjustment(
+            img,
+            heading=90.0,
+            pitch=95.0,
+            roll=359.0,
+            resample="nearest",
+        )
+        explicit = apply_orientation_adjustment(
+            img,
+            heading=90.0,
+            pitch_delta=5.0,
+            roll_delta=-1.0,
+            resample="nearest",
+        )
+
+        assert np.array_equal(np.asarray(from_metadata), np.asarray(explicit))
+
+    def test_orientation_adjustment_rejects_unknown_resample_mode(self):
+        with pytest.raises(ValueError, match="resample"):
+            apply_orientation_adjustment(self._gradient_panorama(), resample="lanczos")
+
+    def test_quality_metrics_reports_perfect_heading_alignment(self, monkeypatch):
         base = Image.new("RGB", (4, 2))
         for x in range(4):
             for y in range(2):
                 base.putpixel((x, y), (x * 50, y * 50, 100))
         final = apply_heading_adjustment(base, 90)
+        monkeypatch.setattr(
+            "panorama.quality.get_panorama_transformer",
+            lambda: PanoramaTransformer(orientation_mode="heading"),
+        )
 
         metrics = build_quality_metrics(base, final, heading=90)
 
@@ -546,6 +688,10 @@ class TestPanoramaPipelineStages:
         monkeypatch.setattr("panorama.download.get_downloader", lambda: PipelineDownloader())
         monkeypatch.setattr("panorama.download.get_session", lambda: object())
         monkeypatch.setattr("panorama.download.log", __import__("logging").getLogger())
+        monkeypatch.setattr(
+            "panorama.download.get_panorama_transformer",
+            lambda: PanoramaTransformer(orientation_mode="heading"),
+        )
 
         result = get_panorama(pano=sample_panorama, zoom=None, session=None)
 
@@ -563,6 +709,10 @@ class TestPanoramaPipelineStages:
 
         monkeypatch.setattr("panorama.download.get_downloader", lambda: PipelineDownloader())
         monkeypatch.setattr("panorama.download.get_session", lambda: object())
+        monkeypatch.setattr(
+            "panorama.download.get_panorama_transformer",
+            lambda: PanoramaTransformer(orientation_mode="heading"),
+        )
 
         stages = get_panorama_stages(pano=sample_panorama, zoom=None, session=None)
 
@@ -608,6 +758,28 @@ class TestFetchPanoramas:
 
         assert main.main() == 0
         assert calls == ["init", "random"]
+
+    def test_main_uses_random_search_sequence_mode(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(main, "CRAWL_MODE", "random_search_sequence")
+        monkeypatch.setattr(main, "init_info", lambda: calls.append("init"))
+        monkeypatch.setattr(main, "fetch_random_sequence_panoramas", lambda: calls.append("sequence"))
+
+        assert main.main() == 0
+        assert calls == ["init", "sequence"]
+
+    def test_main_rejects_unknown_crawl_mode(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(main, "CRAWL_MODE", "random_search_sequnce")
+        monkeypatch.setattr(main, "init_info", lambda: calls.append("init"))
+        monkeypatch.setattr(main, "fetch_panoramas", lambda *_args, **_kwargs: calls.append("fixed"))
+        monkeypatch.setattr(main, "fetch_random_incremental_panoramas", lambda: calls.append("random"))
+        monkeypatch.setattr(main, "fetch_random_sequence_panoramas", lambda: calls.append("sequence"))
+
+        with pytest.raises(ValueError, match="crawl_mode"):
+            main.main()
+
+        assert calls == ["init"]
 
     def test_upserts_records_and_downloads_only_missing_images(self, tmp_path, monkeypatch):
         pano_dir = tmp_path / "images" / "pano"
@@ -1899,6 +2071,10 @@ class TestQualityDatasetBuilder:
         monkeypatch.setattr(quality_dataset, "get_session", lambda: object())
         monkeypatch.setattr(quality_dataset, "get_panorama_stages", lambda **_kwargs: stages)
         monkeypatch.setattr(quality_dataset.time, "sleep", lambda _delay: None)
+        monkeypatch.setattr(
+            "panorama.quality.get_panorama_transformer",
+            lambda: PanoramaTransformer(orientation_mode="heading"),
+        )
 
         rows = quality_dataset.write_dataset(args, [candidate])
 

@@ -4,6 +4,8 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from .panorama_transform import get_panorama_transformer, heading_shift_pixels
+
 
 @dataclass(frozen=True)
 class QualityMetrics:
@@ -16,24 +18,6 @@ class QualityMetrics:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-def heading_shift_pixels(width: int, heading: float) -> int:
-    if width <= 0:
-        raise ValueError("width must be positive")
-    return int((heading % 360) / 360.0 * width)
-
-
-def apply_heading_adjustment(image: Image.Image, heading: float) -> Image.Image:
-    shift = heading_shift_pixels(image.width, heading)
-    if shift == 0:
-        return image.copy()
-    adjusted = Image.new(image.mode, image.size)
-    left = image.crop((0, 0, shift, image.height))
-    right = image.crop((shift, 0, image.width, image.height))
-    adjusted.paste(right, (0, 0))
-    adjusted.paste(left, (image.width - shift, 0))
-    return adjusted
 
 
 def bottom_black_edge_ratio(image: Image.Image, threshold: int = 15) -> float:
@@ -74,9 +58,11 @@ def build_quality_metrics(
     base_image: Image.Image,
     final_image: Image.Image,
     heading: float,
+    pitch: float | None = None,
+    roll: float | None = None,
     threshold: int = 15,
 ) -> QualityMetrics:
-    expected = apply_heading_adjustment(base_image, heading)
+    expected = get_panorama_transformer().transform(base_image, heading=heading, pitch=pitch, roll=roll)
     base_sharpness = sharpness_score(base_image)
     final_sharpness = sharpness_score(final_image)
     if base_sharpness <= 1e-9:

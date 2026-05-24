@@ -16,7 +16,7 @@ from urllib3.util.retry import Retry
 from .config import cfg as _cfg, resolve_images_path, resolve_project_path
 from .search import Panorama
 from .process_images import crop_black_edge_from_image
-from .quality import apply_heading_adjustment
+from .panorama_transform import get_panorama_transformer
 from .quota import GoogleAPIQuotaExceededError, record_failed_request, reserve_request
 
 log = logging.getLogger(__name__)
@@ -254,7 +254,7 @@ def get_panorama(
     """
     Downloads and stitches a panorama.
 
-    Pipeline: 拼图 → 黑边裁剪 → resize(OUTPUT_SIZE) → heading旋转
+    Pipeline: 拼图 → 黑边裁剪 → resize(OUTPUT_SIZE) → 按配置做姿态调整
     """
     return get_panorama_stages(pano=pano, zoom=zoom, session=session).final
 
@@ -286,7 +286,12 @@ def get_panorama_stages(
         raise PanoDownloadError(f"No tiles downloaded for pano {pano.pano_id}")
     cropped = crop_black_edge_from_image(raw, threshold=_cfg.get("black_threshold", 15))
     base = cropped.resize(OUTPUT_SIZE)
-    final = apply_heading_adjustment(base, pano.heading)
+    final = get_panorama_transformer().transform(
+        base,
+        heading=pano.heading,
+        pitch=pano.pitch,
+        roll=pano.roll,
+    )
     return PanoramaStages(raw=raw, base=base, final=final, zoom=zoom, downloaded_tiles=downloaded)
 
 

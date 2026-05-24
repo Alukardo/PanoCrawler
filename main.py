@@ -749,13 +749,17 @@ def main() -> int:
         fetch_random_incremental_panoramas()
     elif CRAWL_MODE == "random_search_sequence":
         fetch_random_sequence_panoramas()
-    else:
+    elif CRAWL_MODE == "fixed":
         for location in locList:
             try:
                 fetch_panoramas(location, isCurrent=False)
             except GoogleAPIQuotaExceededError as e:
                 log.warning("Stopping crawl due to API quota: %s", e)
                 break
+    else:
+        raise ValueError(
+            "crawl_mode must be one of 'fixed', 'random_incremental', or 'random_search_sequence'"
+        )
     return 0
 
 

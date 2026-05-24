@@ -211,7 +211,14 @@ def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list
                 stages.raw.save(raw_path, "PNG")
                 stages.base.save(base_path, "PNG")
                 stages.final.save(final_path, "PNG")
-                metrics = build_quality_metrics(stages.base, stages.final, pano.heading, threshold=cfg.get("black_threshold", 15))
+                metrics = build_quality_metrics(
+                    stages.base,
+                    stages.final,
+                    pano.heading,
+                    pitch=pano.pitch,
+                    roll=pano.roll,
+                    threshold=cfg.get("black_threshold", 15),
+                )
                 metric_data = metrics.to_dict()
                 row["status"] = "ok"
                 row["zoom"] = stages.zoom
