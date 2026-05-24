@@ -202,6 +202,10 @@ PanoCrawler/
 .venv/bin/python -m pytest -q
 ```
 
+## Agent 使用说明
+
+面向 AI coding agents 和外部自动化工具的安全操作说明见 [`AGENTS.md`](AGENTS.md)。其中包含 `panorama.panorama_transform` 的公共 API、外部导入方式、姿态模式、数据安全规则和常用命令。
+
 ## 依赖
 
 - **`numpy`** — 图像数组处理和质量指标计算。

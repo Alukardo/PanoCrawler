@@ -404,6 +404,15 @@ class TestQualityMetrics:
         with pytest.raises(ValueError, match="orientation mode"):
             PanoramaTransformer(orientation_mode="pitch_only")
 
+    def test_orientation_tools_are_exported_at_package_top_level(self):
+        import panorama as panorama_package
+
+        assert panorama_package.PanoramaTransformer is PanoramaTransformer
+        assert panorama_package.apply_heading_adjustment is apply_heading_adjustment
+        assert panorama_package.apply_orientation_adjustment is apply_orientation_adjustment
+        assert panorama_package.apply_metadata_orientation_adjustment is apply_metadata_orientation_adjustment
+        assert panorama_package.heading_shift_pixels is heading_shift_pixels
+
     def test_metadata_pitch_and_roll_deltas_are_normalized(self):
         assert metadata_pitch_delta_degrees(None) == 0.0
         assert metadata_pitch_delta_degrees(90.0) == 0.0
