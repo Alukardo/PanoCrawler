@@ -545,10 +545,7 @@ class TestPanoramaModel:
         buf = io.StringIO()
         p.save_to_file(buf)
         content = buf.getvalue()
-        assert "test789" in content
-        assert "25.0" in content
-        assert "121.5" in content
-        assert "2022-03" in content
+        assert content == "test789,25.0,121.5,180.0,10.0,5.0,2022-03,,unknown,\n"
 
     def test_save_file_csv_writer(self):
         """saveFile must also work with csv.writer (main.py use case)."""
@@ -562,10 +559,8 @@ class TestPanoramaModel:
         buf = io.StringIO()
         writer = csv.writer(buf)
         p.save_to_file(writer)
-        content = buf.getvalue()
-        assert "csv_test" in content
-        assert "35.0" in content
-        assert "139.0" in content
+        rows = list(csv.reader(io.StringIO(buf.getvalue())))
+        assert rows == [["csv_test", "35.0", "139.0", "90.0", "", "", "", "", "unknown", ""]]
 
 
 class TestPanoramaPipelineStages:

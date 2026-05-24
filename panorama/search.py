@@ -44,7 +44,7 @@ class Panorama(BaseModel):
     def save_to_file(self, file) -> None:
         """Write panorama data to a file handle or csv.writer."""
         row = [self.pano_id, self.lat, self.lon, self.heading,
-               self.pitch, self.roll, self.date, ""]
+               self.pitch, self.roll, self.date, "", "unknown", ""]
         try:
             file.writerow(row)
         except AttributeError:
