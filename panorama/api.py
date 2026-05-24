@@ -21,7 +21,8 @@ def get_panorama_meta(pano_id: str, api_key: str) -> MetaData:
     """
     Returns a panorama's metadata by pano_id.
 
-    Quota: This function doesn't use up any quota or charge on your API_KEY.
+    Quota: Google policy can change; callers that need project-level soft-limit
+    accounting should use cached_get_panorama_meta().
 
     Endpoint documented at:
     https://developers.google.com/maps/documentation/streetview/metadata
@@ -42,7 +43,8 @@ def get_location_meta(location: Tuple[float, float], api_key: str) -> MetaData:
     """
     Returns a panorama's metadata for a given GPS coordinate.
 
-    Quota: This function doesn't use up any quota or charge on your API_KEY.
+    Quota: Google policy can change; callers that need project-level soft-limit
+    accounting should reserve/track metadata requests before calling this.
 
     Endpoint documented at:
     https://developers.google.com/maps/documentation/streetview/metadata

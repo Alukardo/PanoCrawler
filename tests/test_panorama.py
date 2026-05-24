@@ -488,6 +488,8 @@ class TestQualityMetrics:
         metrics = build_quality_metrics(base, final, heading=90)
 
         assert metrics.heading_shift_px == 1
+        assert metrics.orientation_mode == "heading"
+        assert metrics.orientation_mean_abs_diff == 0.0
         assert metrics.heading_mean_abs_diff == 0.0
         assert metrics.sharpness_ratio >= 0.0
 
@@ -2075,6 +2077,8 @@ class TestQualityDatasetBuilder:
 
         assert rows[0]["status"] == "ok"
         assert rows[0]["quality_pass"] is True
+        assert rows[0]["orientation_mode"] == "heading"
+        assert rows[0]["orientation_mean_abs_diff"] == 0.0
         assert rows[0]["heading_mean_abs_diff"] == 0.0
         assert (tmp_path / "quality_dataset" / "raw" / "2020_p1.png").exists()
         assert (tmp_path / "quality_dataset" / "base" / "2020_p1.png").exists()

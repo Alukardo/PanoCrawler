@@ -125,7 +125,7 @@ def quality_pass(row: dict[str, Any], args: argparse.Namespace) -> bool:
     return (
         row["final_bottom_black_ratio"] <= args.max_bottom_black_ratio
         and row["sharpness_ratio"] >= args.min_sharpness_ratio
-        and row["heading_mean_abs_diff"] <= args.max_heading_diff
+        and row["orientation_mean_abs_diff"] <= args.max_heading_diff
     )
 
 
@@ -164,7 +164,9 @@ def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list
         "base_sharpness",
         "final_sharpness",
         "sharpness_ratio",
+        "orientation_mode",
         "heading_shift_px",
+        "orientation_mean_abs_diff",
         "heading_mean_abs_diff",
         "error",
     ]
@@ -201,7 +203,9 @@ def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list
                 "base_sharpness": None,
                 "final_sharpness": None,
                 "sharpness_ratio": None,
+                "orientation_mode": None,
                 "heading_shift_px": None,
+                "orientation_mean_abs_diff": None,
                 "heading_mean_abs_diff": None,
                 "error": "",
             }
@@ -228,7 +232,9 @@ def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list
                 row["base_sharpness"] = metric_data["base_sharpness"]
                 row["final_sharpness"] = metric_data["final_sharpness"]
                 row["sharpness_ratio"] = metric_data["sharpness_ratio"]
+                row["orientation_mode"] = metric_data["orientation_mode"]
                 row["heading_shift_px"] = metric_data["heading_shift_px"]
+                row["orientation_mean_abs_diff"] = metric_data["orientation_mean_abs_diff"]
                 row["heading_mean_abs_diff"] = metric_data["heading_mean_abs_diff"]
                 row["quality_pass"] = quality_pass(row, args)
             except (PanoDownloadError, ValueError, OSError) as e:

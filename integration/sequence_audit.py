@@ -1,9 +1,9 @@
 """Diagnostic CLI for sequence-aware panorama metadata.
 
-Groups ``info.csv`` rows by ``search_point_id``, sorts each group by capture order
-(falling back to lat/lon-based nearest-neighbor when order is missing), reports
-contiguity stats, and flags suspicious gaps so you can decide whether to keep
-or rebuild a sequence.
+Groups ``info.csv`` rows by ``search_point_id``, sorts each group by
+``step_index`` when available for all members (falling back to CSV discovery
+order otherwise), reports contiguity stats, and flags suspicious gaps so you
+can decide whether to keep or rebuild a sequence.
 
 Usage:
     python -m integration.sequence_audit                       # uses config metadata_path

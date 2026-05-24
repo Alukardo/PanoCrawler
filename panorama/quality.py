@@ -13,7 +13,9 @@ class QualityMetrics:
     base_sharpness: float
     final_sharpness: float
     sharpness_ratio: float
+    orientation_mode: str
     heading_shift_px: int
+    orientation_mean_abs_diff: float
     heading_mean_abs_diff: float
 
     def to_dict(self) -> dict[str, Any]:
@@ -62,18 +64,22 @@ def build_quality_metrics(
     roll: float | None = None,
     threshold: int = 15,
 ) -> QualityMetrics:
-    expected = get_panorama_transformer().transform(base_image, heading=heading, pitch=pitch, roll=roll)
+    transformer = get_panorama_transformer()
+    expected = transformer.transform(base_image, heading=heading, pitch=pitch, roll=roll)
     base_sharpness = sharpness_score(base_image)
     final_sharpness = sharpness_score(final_image)
     if base_sharpness <= 1e-9:
         sharpness_ratio = 1.0 if final_sharpness <= 1e-9 else 0.0
     else:
         sharpness_ratio = final_sharpness / base_sharpness
+    orientation_mean_abs_diff = mean_absolute_difference(final_image, expected)
     return QualityMetrics(
         bottom_black_ratio=bottom_black_edge_ratio(final_image, threshold=threshold),
         base_sharpness=base_sharpness,
         final_sharpness=final_sharpness,
         sharpness_ratio=sharpness_ratio,
+        orientation_mode=transformer.orientation_mode,
         heading_shift_px=heading_shift_pixels(final_image.width, heading),
-        heading_mean_abs_diff=mean_absolute_difference(final_image, expected),
+        orientation_mean_abs_diff=orientation_mean_abs_diff,
+        heading_mean_abs_diff=orientation_mean_abs_diff,
     )

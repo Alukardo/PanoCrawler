@@ -303,6 +303,8 @@ def download_by_pano_id(
     """
     Downloads a panorama by panoID without full Panorama metadata.
     Infers canvas size from zoom level. Tiles are 512×512 each.
+    This manual helper saves the stitched tile canvas directly; it does not run
+    the main crop/resize/orientation pipeline from get_panorama_stages().
     """
     if output_dir is None:
         output_dir = resolve_images_path(_cfg.get("output_dir", _cfg.get("images_dir", "pano")))
