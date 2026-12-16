@@ -6,7 +6,7 @@ import random
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import Generator, Tuple
+from typing import Any, Generator, Mapping, Tuple
 
 import requests
 from PIL import Image
@@ -16,8 +16,9 @@ from urllib3.util.retry import Retry
 from .config import cfg as _cfg, resolve_images_path, resolve_project_path
 from .search import Panorama
 from .process_images import crop_black_edge_from_image
-from .panorama_transform import get_panorama_transformer
+from .panorama_transform import PanoramaTransformer, get_panorama_transformer
 from .quota import GoogleAPIQuotaExceededError, record_failed_request, reserve_request
+from .official_streetview import get_official_client
 
 log = logging.getLogger(__name__)
 
@@ -28,15 +29,6 @@ OUTPUT_SIZE = tuple(_cfg["output_size"])
 TILE_TIMEOUT = _cfg.get("tile_timeout", 20)
 MAX_RETRIES = _cfg.get("max_retries", 3)
 
-_TILE_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
-    ),
-    "Referer": "https://maps.google.com/",
-}
-
 # ── Shared session ────────────────────────────────────────────────────────────
 _session: requests.Session | None = None
 
@@ -45,7 +37,6 @@ def get_session() -> requests.Session:
     global _session
     if _session is None:
         _session = requests.Session()
-        _session.headers.update(_TILE_HEADERS)
         retry_strategy = Retry(
             total=0,
             backoff_factor=1.0,
@@ -104,13 +95,11 @@ def choose_best_zoom_for_output(pano: Panorama, target_size: Tuple[int, int]) ->
     """
     Choose the smallest zoom level whose canvas meets or exceeds the target size.
     """
-    if pano.zoom_resolutions:
-        target_width, target_height = target_size
-        for zoom, (width, height) in enumerate(pano.zoom_resolutions):
-            if width >= target_width and height >= target_height:
-                return zoom
-        return len(pano.zoom_resolutions) - 1
-    return _cfg.get("zoom", 1)
+    target_width, target_height = target_size
+    for zoom, (width, height) in enumerate(pano.get_zoom_resolutions()):
+        if width >= target_width and height >= target_height:
+            return zoom
+    return pano.max_zoom
 
 
 # ── Official Maps Tile API Downloader ────────────────────────────────────────
@@ -126,41 +115,23 @@ class MapsTileAPIDownloader:
     Each tile is 512×512 pixels.
     """
 
-    SESSION_URL = "https://tile.googleapis.com/v1/createSession"
     TILE_URL_TEMPLATE = (
         "https://tile.googleapis.com/v1/streetview/tiles/{zoom}/{x}/{y}"
         "?session={session}&key={api_key}&panoId={pano_id}"
     )
 
-    def __init__(self, api_key: str):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        client=None,
+        timeout: float = TILE_TIMEOUT,
+        max_retries: int = MAX_RETRIES,
+    ):
         self.api_key = api_key
-        self._session_cache: dict[str, str] = {}
-
-    def _create_session(self) -> str:
-        try:
-            reserve_request("session_requests")
-        except GoogleAPIQuotaExceededError as e:
-            raise PanoDownloadError(str(e)) from e
-        try:
-            resp = requests.post(
-                self.SESSION_URL,
-                params={"key": self.api_key},
-                json={"mapType": "streetview", "language": "en-US", "region": "US"},
-                headers={"Content-Type": "application/json"},
-                timeout=TILE_TIMEOUT,
-            )
-            resp.raise_for_status()
-            token = resp.json()["session"]
-        except requests.RequestException as e:
-            record_failed_request("session_failures")
-            raise PanoDownloadError(f"Failed to create tile session: {e}") from e
-        except (KeyError, TypeError, ValueError) as e:
-            record_failed_request("session_failures")
-            raise PanoDownloadError("Failed to create tile session: missing session token") from e
-        if not token:
-            record_failed_request("session_failures")
-            raise PanoDownloadError("Failed to create tile session: missing session token")
-        return token
+        self.client = client
+        self.timeout = float(timeout)
+        self.max_retries = int(max_retries)
 
     def download_tile(
         self,
@@ -170,28 +141,32 @@ class MapsTileAPIDownloader:
         y: int,
         session: requests.Session,
     ) -> Image.Image:
-        if pano_id not in self._session_cache:
-            self._session_cache[pano_id] = self._create_session()
-        token = self._session_cache[pano_id]
+        try:
+            token = (self.client or get_official_client()).session_token()
+        except Exception as exc:
+            raise PanoDownloadError(str(exc)) from exc
 
         url = self.TILE_URL_TEMPLATE.format(
             zoom=zoom, x=x, y=y, session=token, api_key=self.api_key, pano_id=pano_id
         )
-        for attempt in range(MAX_RETRIES):
+        for attempt in range(self.max_retries):
             try:
-                reserve_request("tile_requests")
+                if self.client is not None and getattr(self.client, "quota", None) is not None:
+                    self.client.quota.reserve("tile_requests")
+                else:
+                    reserve_request("tile_requests")
             except GoogleAPIQuotaExceededError as e:
                 raise PanoDownloadError(str(e)) from e
             try:
-                resp = session.get(url, stream=True, timeout=TILE_TIMEOUT)
+                resp = session.get(url, stream=True, timeout=self.timeout)
                 if resp.status_code == 400:
-                    record_failed_request("tile_400_out_of_range")
+                    self._record_failure("tile_400_out_of_range")
                     raise PanoTileOutOfRangeError(f"400 Bad Request for tile ({x},{y}) — out of range for this pano")
                 if resp.status_code == 403:
-                    record_failed_request("tile_403_forbidden")
+                    self._record_failure("tile_403_forbidden")
                     raise PanoDownloadError(f"403 Forbidden — pano may not exist: {pano_id}")
                 if resp.status_code == 429:
-                    record_failed_request("tile_429_rate_limited")
+                    self._record_failure("tile_429_rate_limited")
                     wait = int(resp.headers.get("Retry-After", 5))
                     log.warning("429 rate-limited, waiting %ds", wait)
                     time.sleep(wait)
@@ -199,12 +174,18 @@ class MapsTileAPIDownloader:
                 resp.raise_for_status()
                 return Image.open(BytesIO(resp.content))
             except requests.RequestException as e:
-                record_failed_request("tile_failures")
-                if attempt < MAX_RETRIES - 1:
+                self._record_failure("tile_failures")
+                if attempt < self.max_retries - 1:
                     time.sleep(1.0 * (2**attempt) + random.uniform(0, 0.5))
                 else:
                     raise PanoDownloadError(f"Failed to download tile ({x},{y}): {e}") from e
-        raise PanoDownloadError(f"Failed to download tile ({x},{y}) after {MAX_RETRIES} attempts")
+        raise PanoDownloadError(f"Failed to download tile ({x},{y}) after {self.max_retries} attempts")
+
+    def _record_failure(self, category: str) -> None:
+        if self.client is not None and getattr(self.client, "quota", None) is not None:
+            self.client.quota.record_failure(category)
+        else:
+            record_failed_request(category)
 
     def iter_tiles(
         self,
@@ -250,30 +231,47 @@ def get_panorama(
     pano: Panorama,
     zoom: int | None = None,
     session: requests.Session | None = None,
+    config: Mapping[str, Any] | None = None,
+    client=None,
 ) -> Image.Image:
     """
     Downloads and stitches a panorama.
 
     Pipeline: 拼图 → 黑边裁剪 → resize(OUTPUT_SIZE) → 按配置做姿态调整
     """
-    return get_panorama_stages(pano=pano, zoom=zoom, session=session).final
+    return get_panorama_stages(pano=pano, zoom=zoom, session=session, config=config, client=client).final
 
 
 def get_panorama_stages(
     pano: Panorama,
     zoom: int | None = None,
     session: requests.Session | None = None,
+    config: Mapping[str, Any] | None = None,
+    client=None,
 ) -> PanoramaStages:
+    values = _cfg if config is None else config
+    output_size = tuple(map(int, values.get("output_size", OUTPUT_SIZE)))
     if session is None:
         session = get_session()
     if zoom is None:
-        zoom = choose_best_zoom_for_output(pano, OUTPUT_SIZE)
+        zoom = choose_best_zoom_for_output(pano, output_size)
     total_width, total_height = pano.get_canvas_size(zoom)
-    downloader = get_downloader()
+    if config is None and client is None:
+        downloader = get_downloader()
+    else:
+        api_key = os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            raise PanoDownloadError("api_key must be set via the GOOGLE_API_KEY environment variable")
+        downloader = MapsTileAPIDownloader(
+            api_key,
+            client=client,
+            timeout=float(values.get("tile_timeout", 20)),
+            max_retries=int(values.get("max_retries", 3)),
+        )
     raw = Image.new("RGB", (total_width, total_height))
     downloaded = 0
     try:
-        tile_width, tile_height = (pano.tile[1], pano.tile[0]) if pano.tile and len(pano.tile) >= 2 else (512, 512)
+        tile_width, tile_height = pano.tile_width, pano.tile_height
         cols, rows = get_tile_grid_for_canvas((total_width, total_height), (tile_width, tile_height))
         for tile in downloader.iter_tiles(pano_id=pano.pano_id, zoom=zoom, session=session, cols=cols, rows=rows):
             raw.paste(im=tile.image, box=(tile.x * tile_width, tile.y * tile_height))
@@ -284,9 +282,17 @@ def get_panorama_stages(
         raise PanoDownloadError(f"Tile download failed for pano {pano.pano_id}: {e}") from e
     if downloaded == 0:
         raise PanoDownloadError(f"No tiles downloaded for pano {pano.pano_id}")
-    cropped = crop_black_edge_from_image(raw, threshold=_cfg.get("black_threshold", 15))
-    base = cropped.resize(OUTPUT_SIZE)
-    final = get_panorama_transformer().transform(
+    cropped = crop_black_edge_from_image(
+        raw,
+        threshold=int(values.get("black_threshold", 15)),
+        bottom_black_edge_ratio=float(values.get("bottom_black_edge_ratio", 0.05)),
+        horizontal_redundancy_mad_threshold=float(
+            values.get("horizontal_redundancy_mad_threshold", 5.0)
+        ),
+    )
+    base = cropped.resize(output_size)
+    transformer = get_panorama_transformer() if config is None else PanoramaTransformer.from_config(values)
+    final = transformer.transform(
         base,
         heading=pano.heading,
         pitch=pano.pitch,

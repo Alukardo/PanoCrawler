@@ -1,18 +1,15 @@
-import argparse
+"""Build derived panorama quality datasets from crawler artifacts."""
+
 import csv
 import json
 import logging
-import os
 import random
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from panorama.config import cfg, resolve_project_path
+from panorama.config import resolve_project_path
 from panorama.download import PanoDownloadError, get_panorama_stages, get_session
 from panorama.quality import bottom_black_edge_ratio, build_quality_metrics
 from panorama.search import Panorama, PanoramaSearchError, search_panoramas
@@ -47,23 +44,6 @@ class Candidate:
         return self.pano.date[:4] if self.pano.date else "current"
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--samples", type=int, default=12)
-    parser.add_argument("--min-years", type=int, default=4)
-    parser.add_argument("--max-search-attempts", type=int, default=80)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--zoom", type=int, default=None)
-    parser.add_argument("--delay", type=float, default=1.0)
-    parser.add_argument("--output-dir", default="quality_dataset")
-    parser.add_argument("--include-current", action="store_true")
-    parser.add_argument("--max-bottom-black-ratio", type=float, default=0.01)
-    parser.add_argument("--min-sharpness-ratio", type=float, default=0.95)
-    parser.add_argument("--max-heading-diff", type=float, default=0.0)
-    parser.add_argument("--fail-on-quality", action="store_true")
-    return parser.parse_args()
-
-
 def safe_name(value: str) -> str:
     return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
 
@@ -95,14 +75,18 @@ def select_diverse_candidates(candidates: list[Candidate], sample_count: int) ->
     return selected
 
 
-def collect_candidates(args: argparse.Namespace) -> list[Candidate]:
+def collect_candidates(args: Any, *, client=None, search_radius: int = 50) -> list[Candidate]:
     rng = random.Random(args.seed)
     candidates: list[Candidate] = []
     seen: set[str] = set()
     for attempt in range(args.max_search_attempts):
         city, lat, lon = random_location(rng)
         try:
-            panos = search_panoramas(lat=lat, lon=lon)
+            if client is None:
+                panos = search_panoramas(lat=lat, lon=lon)
+            else:
+                pano_id = client.find_pano_ids([(lat, lon)], radius=search_radius)[0]
+                panos = [] if not pano_id else [Panorama.from_official_metadata(client.get_metadata(pano_id))]
         except PanoramaSearchError as e:
             log.warning("search failed city=%s lat=%.6f lon=%.6f error=%s", city, lat, lon, e)
             continue
@@ -121,7 +105,7 @@ def collect_candidates(args: argparse.Namespace) -> list[Candidate]:
     return select_diverse_candidates(candidates, args.samples)
 
 
-def quality_pass(row: dict[str, Any], args: argparse.Namespace) -> bool:
+def quality_pass(row: dict[str, Any], args: Any) -> bool:
     return (
         row["final_bottom_black_ratio"] <= args.max_bottom_black_ratio
         and row["sharpness_ratio"] >= args.min_sharpness_ratio
@@ -129,7 +113,14 @@ def quality_pass(row: dict[str, Any], args: argparse.Namespace) -> bool:
     )
 
 
-def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list[dict[str, Any]]:
+def write_dataset(
+    args: Any,
+    candidates: list[Candidate],
+    *,
+    config: dict[str, Any] | None = None,
+    client=None,
+) -> list[dict[str, Any]]:
+    values = {} if config is None else config
     output_dir = resolve_project_path(args.output_dir)
     raw_dir = output_dir / "raw"
     base_dir = output_dir / "base"
@@ -211,7 +202,13 @@ def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list
             }
             try:
                 log.info("download %d/%d pano_id=%s date=%s city=%s", index, len(candidates), pano.pano_id, pano.date, candidate.city)
-                stages = get_panorama_stages(pano=pano, zoom=args.zoom, session=session)
+                stages = get_panorama_stages(
+                    pano=pano,
+                    zoom=args.zoom,
+                    session=session,
+                    config=values,
+                    client=client,
+                )
                 stages.raw.save(raw_path, "PNG")
                 stages.base.save(base_path, "PNG")
                 stages.final.save(final_path, "PNG")
@@ -221,13 +218,15 @@ def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list
                     pano.heading,
                     pitch=pano.pitch,
                     roll=pano.roll,
-                    threshold=cfg.get("black_threshold", 15),
+                    threshold=values.get("black_threshold", 15),
                 )
                 metric_data = metrics.to_dict()
                 row["status"] = "ok"
                 row["zoom"] = stages.zoom
                 row["downloaded_tiles"] = stages.downloaded_tiles
-                row["raw_bottom_black_ratio"] = bottom_black_edge_ratio(stages.raw, threshold=cfg.get("black_threshold", 15))
+                row["raw_bottom_black_ratio"] = bottom_black_edge_ratio(
+                    stages.raw, threshold=values.get("black_threshold", 15)
+                )
                 row["final_bottom_black_ratio"] = metric_data["bottom_black_ratio"]
                 row["base_sharpness"] = metric_data["base_sharpness"]
                 row["final_sharpness"] = metric_data["final_sharpness"]
@@ -249,25 +248,3 @@ def write_dataset(args: argparse.Namespace, candidates: list[Candidate]) -> list
     log.info("manifest: %s", manifest_path)
     log.info("metrics: %s", metrics_path)
     return rows
-
-
-def main() -> None:
-    args = parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    if not os.getenv("GOOGLE_API_KEY"):
-        raise SystemExit("GOOGLE_API_KEY is required. Put it in .apikey or the environment.")
-    candidates = collect_candidates(args)
-    years = sorted({candidate.year for candidate in candidates})
-    log.info("selected candidates=%d years=%s", len(candidates), ",".join(years))
-    if not candidates:
-        raise SystemExit("No panorama candidates found.")
-    rows = write_dataset(args, candidates)
-    failed = [row for row in rows if row["status"] != "ok"]
-    quality_failed = [row for row in rows if row["status"] == "ok" and not row["quality_pass"]]
-    log.info("completed ok=%d failed=%d quality_failed=%d", len(rows) - len(failed), len(failed), len(quality_failed))
-    if args.fail_on_quality and quality_failed:
-        raise SystemExit(2)
-
-
-if __name__ == "__main__":
-    main()

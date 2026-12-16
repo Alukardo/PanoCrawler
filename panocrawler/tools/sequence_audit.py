@@ -6,26 +6,19 @@ order otherwise), reports contiguity stats, and flags suspicious gaps so you
 can decide whether to keep or rebuild a sequence.
 
 Usage:
-    python -m integration.sequence_audit                       # uses config metadata_path
-    python -m integration.sequence_audit --input path/info.csv
-    python -m integration.sequence_audit --json                # emit machine-readable JSON
-    python -m integration.sequence_audit --gap-threshold-meters 30
+    python -m panocrawler audit                                # uses config metadata_path
+    python -m panocrawler audit --input path/info.csv
+    python -m panocrawler audit --json                         # emit machine-readable JSON
+    python -m panocrawler audit --gap-threshold-meters 30
 """
 from __future__ import annotations
 
-import argparse
 import csv
-import json
-import math
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
-
-from panorama.config import cfg as _cfg, resolve_images_path
+from panorama.sequence_graph import coordinate_distance_meters
 
 LEGACY_SEARCH_POINT_ID = "unknown"
-EARTH_RADIUS_METERS = 6_371_000.0
 DEFAULT_GAP_THRESHOLD_METERS = 30.0
 
 
@@ -57,18 +50,13 @@ def haversine_meters(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> 
     Uses the haversine formula on a spherical Earth model. Accurate to a few
     meters at the scales we care about (street-level segments).
     """
-    a_lat_r = math.radians(a_lat)
-    b_lat_r = math.radians(b_lat)
-    d_lat = math.radians(b_lat - a_lat)
-    d_lon = math.radians(b_lon - a_lon)
-    h = math.sin(d_lat / 2) ** 2 + math.cos(a_lat_r) * math.cos(b_lat_r) * math.sin(d_lon / 2) ** 2
-    return 2 * EARTH_RADIUS_METERS * math.asin(math.sqrt(h))
+    return coordinate_distance_meters((a_lat, a_lon), (b_lat, b_lon))
 
 
 def load_sequences(csv_path: Path) -> dict[str, SequenceReport]:
     """Read ``info.csv`` and group rows by ``search_point_id``.
 
-    Each member's ``order`` is its row position so we can reconstruct walk
+    Each member's ``order`` is its row position so we can reconstruct sequence
     order (sequence mode emits members in the order they were downloaded).
     """
     sequences: dict[str, SequenceReport] = {}
@@ -113,7 +101,7 @@ def load_sequences(csv_path: Path) -> dict[str, SequenceReport]:
 
 
 def sort_members(members: list[SequenceMember]) -> list[SequenceMember]:
-    """Return ``members`` in walk order.
+    """Return ``members`` in sequence order.
 
     Prefer ``step_index`` (physical position from anchor: ..., -2, -1, 0, +1,
     +2, ...) when populated for *all* members; otherwise fall back to discovery
@@ -229,36 +217,3 @@ def run_audit(
     """Public API used by tests; returns the structured report dict."""
     sequences = load_sequences(input_path)
     return build_report(sequences, gap_threshold_m)
-
-
-def main(argv: Iterable[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Audit search_point_id grouping in panorama info.csv")
-    parser.add_argument(
-        "--input",
-        type=Path,
-        default=resolve_images_path(_cfg.get("metadata_path", "info.csv")),
-        help="Path to info.csv (default: config metadata_path)",
-    )
-    parser.add_argument(
-        "--gap-threshold-meters",
-        type=float,
-        default=DEFAULT_GAP_THRESHOLD_METERS,
-        help=f"Flag step distances above this as gaps (default: {DEFAULT_GAP_THRESHOLD_METERS})",
-    )
-    parser.add_argument("--json", action="store_true", help="Emit JSON instead of text")
-    args = parser.parse_args(list(argv) if argv is not None else None)
-
-    if not args.input.exists():
-        print(f"error: metadata file not found: {args.input}", file=sys.stderr)
-        return 1
-
-    report = run_audit(args.input, args.gap_threshold_meters)
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        print(format_text_report(report))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

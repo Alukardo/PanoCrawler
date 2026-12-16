@@ -1,6 +1,7 @@
 import json
 import os
 import fcntl
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -89,11 +90,16 @@ def reserve_request(
     usage_path: Path | None = None,
     day: str | None = None,
     soft_limit: int | None = None,
+    daily_quota: int | None = None,
+    enabled: bool | None = None,
 ) -> dict[str, Any]:
-    if not tracking_enabled():
+    if enabled is None:
+        enabled = tracking_enabled()
+    if not enabled:
         return {}
     day = day or today_key()
     soft_limit = DAILY_SOFT_LIMIT if soft_limit is None else soft_limit
+    daily_quota = DAILY_QUOTA if daily_quota is None else daily_quota
 
     def updater(usage: dict[str, Any]) -> dict[str, Any]:
         day_usage = get_day_usage(usage, day)
@@ -104,7 +110,7 @@ def reserve_request(
             )
         day_usage[category] = int(day_usage.get(category, 0)) + amount
         day_usage["estimated_total"] = estimated_total(day_usage)
-        day_usage["daily_quota"] = DAILY_QUOTA
+        day_usage["daily_quota"] = daily_quota
         day_usage["daily_soft_limit"] = soft_limit
         day_usage["updated_at"] = datetime.now().isoformat(timespec="seconds")
         return day_usage
@@ -117,21 +123,58 @@ def record_failed_request(
     amount: int = 1,
     usage_path: Path | None = None,
     day: str | None = None,
+    daily_quota: int | None = None,
+    soft_limit: int | None = None,
+    enabled: bool | None = None,
 ) -> dict[str, Any]:
-    if not tracking_enabled():
+    if enabled is None:
+        enabled = tracking_enabled()
+    if not enabled:
         return {}
     day = day or today_key()
+    daily_quota = DAILY_QUOTA if daily_quota is None else daily_quota
+    soft_limit = DAILY_SOFT_LIMIT if soft_limit is None else soft_limit
 
     def updater(usage: dict[str, Any]) -> dict[str, Any]:
         day_usage = get_day_usage(usage, day)
         day_usage[category] = int(day_usage.get(category, 0)) + amount
         day_usage["estimated_total"] = estimated_total(day_usage)
-        day_usage["daily_quota"] = DAILY_QUOTA
-        day_usage["daily_soft_limit"] = DAILY_SOFT_LIMIT
+        day_usage["daily_quota"] = daily_quota
+        day_usage["daily_soft_limit"] = soft_limit
         day_usage["updated_at"] = datetime.now().isoformat(timespec="seconds")
         return day_usage
 
     return update_usage(updater, usage_path)
+
+
+@dataclass(frozen=True)
+class QuotaController:
+    """Explicit per-application quota configuration."""
+
+    usage_path: Path
+    daily_quota: int
+    soft_limit: int
+    enabled: bool = True
+
+    def reserve(self, category: str, amount: int = 1) -> dict[str, Any]:
+        return reserve_request(
+            category,
+            amount,
+            usage_path=self.usage_path,
+            soft_limit=self.soft_limit,
+            daily_quota=self.daily_quota,
+            enabled=self.enabled,
+        )
+
+    def record_failure(self, category: str, amount: int = 1) -> dict[str, Any]:
+        return record_failed_request(
+            category,
+            amount,
+            usage_path=self.usage_path,
+            daily_quota=self.daily_quota,
+            soft_limit=self.soft_limit,
+            enabled=self.enabled,
+        )
 
 
 def get_today_usage(usage_path: Path | None = None) -> dict[str, Any]:

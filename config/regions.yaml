@@ -1,0 +1,72 @@
+# Random-search regions for high-income, large-scale global cities.
+#
+# Selection basis:
+# - Oxford Economics Global Cities Index 2025 top 15 overall cities.
+# - The index's Economics category includes GDP size and GDP per person, so this
+#   is a practical "income + scale" proxy for crawl seeding.
+#
+# Bounds format: [lat_min, lat_max, lon_min, lon_max].
+# Bounds are compact Street View core-road boxes, not full metro boundaries.
+
+source: "Oxford Economics Global Cities Index 2025, top 15 overall; economics category includes GDP size and GDP per person"
+random_search_regions:
+  - name: "New York, United States"
+    rank: 1
+    economics_rank: 1
+    bounds: [40.7000, 40.8200, -74.0200, -73.9300]
+  - name: "London, United Kingdom"
+    rank: 2
+    economics_rank: 8
+    bounds: [51.4800, 51.5600, -0.1800, 0.0200]
+  - name: "Paris, France"
+    rank: 3
+    economics_rank: 11
+    bounds: [48.8300, 48.9000, 2.2700, 2.4200]
+  - name: "San Jose, United States"
+    rank: 4
+    economics_rank: 3
+    bounds: [37.2500, 37.4000, -122.0000, -121.8000]
+  - name: "Seattle, United States"
+    rank: 5
+    economics_rank: 4
+    bounds: [47.5600, 47.6800, -122.4000, -122.2500]
+  - name: "Melbourne, Australia"
+    rank: 6
+    economics_rank: 16
+    bounds: [-37.8600, -37.7600, 144.9000, 145.0500]
+  - name: "Sydney, Australia"
+    rank: 7
+    economics_rank: 21
+    bounds: [-33.9300, -33.8200, 151.1500, 151.2800]
+  - name: "Boston, United States"
+    rank: 8
+    economics_rank: 9
+    bounds: [42.3200, 42.4000, -71.1300, -70.9900]
+  - name: "Tokyo, Japan"
+    rank: 9
+    economics_rank: 22
+    bounds: [35.6200, 35.7400, 139.6500, 139.8500]
+  - name: "San Francisco, United States"
+    rank: 10
+    economics_rank: 5
+    bounds: [37.7200, 37.8100, -122.5100, -122.3600]
+  - name: "Los Angeles, United States"
+    rank: 11
+    economics_rank: 2
+    bounds: [33.9700, 34.1200, -118.5500, -118.2000]
+  - name: "Washington, DC, United States"
+    rank: 12
+    economics_rank: 13
+    bounds: [38.8500, 38.9500, -77.1200, -76.9500]
+  - name: "Dublin, Ireland"
+    rank: 13
+    economics_rank: 28
+    bounds: [53.3100, 53.3800, -6.3400, -6.1800]
+  - name: "Stockholm, Sweden"
+    rank: 14
+    economics_rank: 36
+    bounds: [59.2900, 59.3700, 17.9400, 18.1600]
+  - name: "Seoul, South Korea"
+    rank: 15
+    economics_rank: 18
+    bounds: [37.5000, 37.6000, 126.9000, 127.1000]

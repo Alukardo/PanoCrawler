@@ -12,6 +12,9 @@ build/
 *.zip
 images/
 temp/
+.tmp/
+artifacts/
+test_runs/
 quality_dataset/
 runtime/
 .apikey

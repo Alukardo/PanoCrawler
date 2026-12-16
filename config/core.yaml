@@ -1,0 +1,56 @@
+# ── 下载相关 ─────────────────────────────────────────
+min_delay: 3.0
+max_delay: 8.0
+output_size: [1024, 512]
+# Legacy compatibility setting. The new CLI selects workflows explicitly.
+# crawl_mode: "fixed" | "random_incremental"
+crawl_mode: "random_incremental"
+crawl_target_new: 1000
+crawl_max_searches: 2000
+streetview_search_radius: 50
+
+# Coverage-optimized discovery. Grid cells are visited without repetition and
+# unresolved pending cells are retried after interruption. panoIds accepts at
+# most 100 locations per request.
+crawl_grid_spacing_meters: 25.0
+crawl_search_batch_size: 100
+crawl_coverage_state_path: "runtime/search_coverage.json"
+
+# ── Maps Tile API ────────────────────────────────────
+# api_key should be configured via environment variable GOOGLE_API_KEY
+
+# Random-search regions live in a separate YAML file. The current file uses
+# high-income / large-scale global cities rather than the old population
+# density city list.
+random_search_regions_file: "config/regions.yaml"
+
+# ── 处理相关 ─────────────────────────────────────────
+black_threshold: 15
+bottom_black_edge_ratio: 0.05
+horizontal_redundancy_mad_threshold: 5.0
+# none    — 不做任何姿态调整；主流程只生成未对齐的 images 数据
+# heading — 只做 heading 水平环绕对齐（历史低风险基线）
+# full    — heading + pitch + roll 一次性球面重投影（实验）
+panorama_orientation_mode: "none"
+
+# ── Tile 下载 ─────────────────────────────────────────
+tile_timeout: 20
+max_retries: 3
+
+google_api_quota_tracking_enabled: true
+google_api_daily_quota: 15000
+google_api_daily_soft_limit: 13500
+google_api_usage_path: "runtime/google_api_usage.json"
+
+# 官方 metadata 调用计入每日配额并写入统一缓存。
+official_metadata_cache_path: "runtime/official_streetview_metadata.json"
+
+# ── 路径配置 ─────────────────────────────────────────
+images_root: "images"
+images_dir: "pano"
+metadata_path: "info.csv"
+sequence_edges_path: "sequence_edges.csv"
+sequence_manifest_path: "sequence_manifest.csv"
+
+# Extra columns are stored by the core without interpreting sequence semantics.
+metadata_extra_columns: ["search_point", "search_point_id", "step_index"]

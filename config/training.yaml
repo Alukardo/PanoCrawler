@@ -1,0 +1,11 @@
+# TrainingPairPipeline settings.
+# all_within_distance        - pair only by distance.
+# same_sequence              - pair only within one search_point_id.
+# same_sequence_and_distance - same search_point_id plus distance filter.
+pair_selector_mode: "same_sequence_and_distance"
+# Squared-degree threshold. 1e-8 is roughly 11m at the equator.
+distance_threshold: 0.00000001
+temp_dir: "temp"
+prefix_int: "int"
+prefix_out: "out"
+prefix_ins: "ins"
