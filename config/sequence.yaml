@@ -1,0 +1,11 @@
+# SequencePipeline-specific validation and graph settings.
+sequence_min_length: 3
+sequence_max_length: 20
+sequence_review_min_length: 2
+sequence_max_step_distance: 12.0
+sequence_conditional_max_step_distance: 15.0
+sequence_link_heading_tolerance: 10.0
+sequence_min_turn_angle: 120.0
+sequence_require_date: true
+sequence_candidate_limit: 60
+sequence_coverage_state_path: "runtime/sequence_search_coverage.json"

@@ -169,6 +169,32 @@ def apply_metadata_orientation_adjustment(
 
 
 @dataclass(frozen=True)
+class PanoramaAlignmentConfig:
+    """Resolve alignment-related config into the requested orientation mode."""
+
+    orientation_mode: str = ORIENTATION_MODE_HEADING
+
+    def __post_init__(self) -> None:
+        mode = str(self.orientation_mode).strip().lower()
+        if mode not in ORIENTATION_MODES:
+            raise ValueError(f"panorama orientation mode must be one of {sorted(ORIENTATION_MODES)}")
+        object.__setattr__(self, "orientation_mode", mode)
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any] | None = None) -> "PanoramaAlignmentConfig":
+        config = _cfg if config is None else config
+        if config.get("panorama_orientation_mode") is not None:
+            mode = str(config.get("panorama_orientation_mode"))
+        else:
+            legacy_heading_enabled = _as_bool(
+                config.get("panorama_heading_alignment_enabled"),
+                default=True,
+            )
+            mode = ORIENTATION_MODE_HEADING if legacy_heading_enabled else ORIENTATION_MODE_NONE
+        return cls(orientation_mode=mode)
+
+
+@dataclass(frozen=True)
 class PanoramaTransformer:
     orientation_mode: str = ORIENTATION_MODE_HEADING
 
@@ -180,14 +206,8 @@ class PanoramaTransformer:
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any] | None = None) -> "PanoramaTransformer":
-        config = _cfg if config is None else config
-        if config.get("panorama_orientation_mode") is not None:
-            return cls(orientation_mode=str(config.get("panorama_orientation_mode")))
-        legacy_heading_enabled = _as_bool(
-            config.get("panorama_heading_alignment_enabled"),
-            default=True,
-        )
-        return cls(orientation_mode=ORIENTATION_MODE_HEADING if legacy_heading_enabled else ORIENTATION_MODE_NONE)
+        alignment = PanoramaAlignmentConfig.from_config(config)
+        return cls(orientation_mode=alignment.orientation_mode)
 
     def apply_heading_adjustment(self, image: Image.Image, heading: float) -> Image.Image:
         return horizontal_wrap_shift(image, heading_shift_pixels(image.width, heading))

@@ -12,14 +12,11 @@ from typing import Tuple
 import numpy as np
 from PIL import Image
 
-from .config import cfg as _cfg
-
-
 # ── Constants ────────────────────────────────────────────────────────────────
 
 TARGET_ASPECT_RATIO = 2.0  # 宽高比 2:1
-BOTTOM_BLACK_EDGE_RATIO = _cfg.get("bottom_black_edge_ratio", 0.05)  # 底部黑边检测阈值（占图片高度的比例）
-HORIZONTAL_REDUNDANCY_MAD_THRESHOLD = _cfg.get("horizontal_redundancy_mad_threshold", 5.0)
+BOTTOM_BLACK_EDGE_RATIO = 0.05
+HORIZONTAL_REDUNDANCY_MAD_THRESHOLD = 5.0
 
 
 # ── In-memory helpers ────────────────────────────────────────────────────────
@@ -28,12 +25,14 @@ def _mean_absolute_difference(left: np.ndarray, right: np.ndarray) -> float:
     return float(np.abs(left.astype(np.float32) - right.astype(np.float32)).mean())
 
 
-def _has_horizontal_wrap_redundancy(image: np.ndarray, extra_width: int) -> bool:
+def _has_horizontal_wrap_redundancy(
+    image: np.ndarray, extra_width: int, mad_threshold: float
+) -> bool:
     if extra_width <= 0 or extra_width >= image.shape[1]:
         return False
     left = image[:, :extra_width]
     right = image[:, -extra_width:]
-    return _mean_absolute_difference(left, right) <= HORIZONTAL_REDUNDANCY_MAD_THRESHOLD
+    return _mean_absolute_difference(left, right) <= mad_threshold
 
 
 def _pad_height_to_aspect(image: np.ndarray) -> np.ndarray:
@@ -45,19 +44,28 @@ def _pad_height_to_aspect(image: np.ndarray) -> np.ndarray:
     return np.concatenate([image, padding], axis=0)
 
 
-def _normalize_to_target_aspect(image: np.ndarray) -> np.ndarray:
+def _normalize_to_target_aspect(
+    image: np.ndarray,
+    horizontal_redundancy_mad_threshold: float = HORIZONTAL_REDUNDANCY_MAD_THRESHOLD,
+) -> np.ndarray:
     valid_h, valid_w = image.shape[:2]
     ideal_width = int(valid_h * TARGET_ASPECT_RATIO)
     if ideal_width <= valid_w:
         extra_width = valid_w - ideal_width
-        if _has_horizontal_wrap_redundancy(image, extra_width):
+        if _has_horizontal_wrap_redundancy(image, extra_width, horizontal_redundancy_mad_threshold):
             return image[:, :ideal_width]
         return _pad_height_to_aspect(image)
     ideal_height = int(valid_w / TARGET_ASPECT_RATIO)
     return image[:ideal_height, :]
 
 
-def crop_black_edge_from_image(img: Image.Image, threshold: int = 15) -> Image.Image:
+def crop_black_edge_from_image(
+    img: Image.Image,
+    threshold: int = 15,
+    *,
+    bottom_black_edge_ratio: float = BOTTOM_BLACK_EDGE_RATIO,
+    horizontal_redundancy_mad_threshold: float = HORIZONTAL_REDUNDANCY_MAD_THRESHOLD,
+) -> Image.Image:
     """
     检测并裁剪图片底部黑边，纯 in-memory 操作（不落盘）。
 
@@ -80,9 +88,9 @@ def crop_black_edge_from_image(img: Image.Image, threshold: int = 15) -> Image.I
             break
 
     bottom_black_height = h - valid_bottom
-    if bottom_black_height > h * BOTTOM_BLACK_EDGE_RATIO:
+    if bottom_black_height > h * bottom_black_edge_ratio:
         image = image[:valid_bottom, :]
-        image = _normalize_to_target_aspect(image)
+        image = _normalize_to_target_aspect(image, horizontal_redundancy_mad_threshold)
 
     return Image.fromarray(image)
 

@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 import yaml
 
 PROJECT_ROOT = Path(__file__).parent.parent
-CONFIG_PATH = PROJECT_ROOT / "config.yaml"
+CONFIG_PATH = PROJECT_ROOT / "config" / "core.yaml"
 
 def load_project_env() -> bool:
     return load_dotenv(PROJECT_ROOT / ".apikey")

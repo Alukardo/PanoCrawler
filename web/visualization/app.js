@@ -20,9 +20,9 @@
     earth: textureData.earth || "assets/world.topo.bathy.200401.jpg",
     starfield: textureData.starfield || "assets/starfield.jpg"
   };
-  const CONFIG_URL = "../config.yaml";
-  const RUNTIME_METADATA_URL = "../runtime/info.csv";
-  const PROJECT_IMAGES_METADATA_URL = "../images/info.csv";
+  const CONFIG_URL = "../../config/core.yaml";
+  const RUNTIME_METADATA_URL = "../../runtime/info.csv";
+  const PROJECT_IMAGES_METADATA_URL = "../../images/info.csv";
   const SEARCH_POINT_COLOR = "#ff9f0a";
   const POINT_HOVER_COLOR = "#ffd166";
   const LEGACY_SEARCH_POINT_ID = "unknown";
@@ -91,7 +91,7 @@
   }
 
   function configuredMetadataCandidates(config) {
-    const candidates = [RUNTIME_METADATA_URL];
+    const candidates = ["/data/info.csv", RUNTIME_METADATA_URL];
     const metadataPath = String(config.metadata_path || "info.csv");
     const imagesRoot = String(config.images_root || "images");
     if (!metadataPath.startsWith("/") && !imagesRoot.startsWith("/")) {

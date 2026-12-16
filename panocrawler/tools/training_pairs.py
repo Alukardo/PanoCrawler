@@ -1,5 +1,4 @@
-"""
-Build paired panorama training samples for GAN-style models.
+"""Build paired panorama training samples for GAN-style models.
 
 Each valid geo-location pair produces two directional samples:
   A→B  and  B→A  (reverse direction, negated offsets).
@@ -11,25 +10,70 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Protocol, Sequence
+from typing import Any, Iterable, Protocol, Sequence
 
-from panorama.config import cfg as _cfg, resolve_images_path, resolve_project_path
+import yaml
+
+from panorama.config import PROJECT_ROOT, resolve_project_path
+from panorama.sequence_store import ready_sequence_ids
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger(__name__)
 
+TRAINING_PAIRS_CONFIG_FILE = "config/training.yaml"
+TRAINING_PAIR_DEFAULTS: dict[str, Any] = {
+    "distance_threshold": 0.00000001,
+    "pair_selector_mode": "same_sequence_and_distance",
+    "temp_dir": "temp",
+    "prefix_int": "int",
+    "prefix_out": "out",
+    "prefix_ins": "ins",
+}
+
+
+def load_training_pairs_config(
+    config_file: str | Path | None = None,
+    project_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Load training-pair settings from a dedicated YAML file.
+
+    Project-level keys are still accepted as a legacy fallback, but the
+    dedicated file wins when both are present.
+    """
+    project_cfg = {} if project_cfg is None else project_cfg
+    config = dict(TRAINING_PAIR_DEFAULTS)
+    for key in TRAINING_PAIR_DEFAULTS:
+        if key in project_cfg:
+            config[key] = project_cfg[key]
+
+    if config_file is None:
+        config_file = project_cfg.get("training_pairs_config_file", TRAINING_PAIRS_CONFIG_FILE)
+    path = resolve_project_path(config_file)
+    if not path.exists():
+        return config
+
+    with open(path, encoding="utf-8") as f:
+        loaded = yaml.safe_load(f) or {}
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Training pairs config must be a YAML mapping: {path}")
+    config.update(loaded)
+    return config
+
+
 # ── Load config ───────────────────────────────────────────────────────────────
+_cfg = dict(TRAINING_PAIR_DEFAULTS)
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
-SOURCE_DIR = resolve_images_path(_cfg.get("images_dir", "pano"))
-METADATA_PATH = resolve_images_path(_cfg.get("metadata_path", "info.csv"))
-OUT_DIR = resolve_project_path(_cfg["temp_dir"])
+SOURCE_DIR = PROJECT_ROOT / "images" / "pano"
+METADATA_PATH = PROJECT_ROOT / "images" / "info.csv"
+SEQUENCE_MANIFEST_PATH = PROJECT_ROOT / "images" / "sequence_manifest.csv"
+OUT_DIR = resolve_project_path(_cfg.get("temp_dir", "temp"))
 INPUT_DIR = OUT_DIR / "train_A"
 OUTPUT_DIR = OUT_DIR / "train_B"
 LABEL_DIR = OUT_DIR / "train_cond"
 
 # 距离阈值：小于此值视为同位置（单位：度²）
-DISTANCE_THRESHOLD = _cfg["distance_threshold"]  # default 1e-8 ≈ 11m at equator
+DISTANCE_THRESHOLD = float(_cfg.get("distance_threshold", 0.00000001))  # default ≈ 11m at equator
 
 
 LEGACY_SEARCH_POINT_ID = "unknown"
@@ -272,6 +316,11 @@ def build_training_pairs(
     filename: Path,
     pair_selector: PairSelector | None = None,
     sample_writer: SampleWriter | None = None,
+    *,
+    project_config: dict[str, Any] | None = None,
+    sequence_manifest_path: Path | None = None,
+    source_dir: Path | None = None,
+    output_dir: Path | None = None,
 ) -> int:
     """
     Generate paired training samples from panorama info CSV.
@@ -283,18 +332,24 @@ def build_training_pairs(
         Number of training pairs generated.
     """
     records = load_records(filename)
+    settings = _cfg if project_config is None else load_training_pairs_config(project_cfg=project_config)
     if pair_selector is None:
-        mode = str(_cfg.get("pair_selector_mode", "all_within_distance"))
-        pair_selector = make_pair_selector(mode, SquaredDegreeDistance(DISTANCE_THRESHOLD))
-    sample_writer = sample_writer or CopyBidirectionalSampleWriter(
-        source_dir=SOURCE_DIR,
-        input_dir=INPUT_DIR,
-        output_dir=OUTPUT_DIR,
-        label_dir=LABEL_DIR,
-        prefix_int=_cfg["prefix_int"],
-        prefix_out=_cfg["prefix_out"],
-        prefix_ins=_cfg["prefix_ins"],
-    )
+        ready_ids = ready_sequence_ids(sequence_manifest_path or SEQUENCE_MANIFEST_PATH, minimum_count=3)
+        records = [record for record in records if record.search_point_id in ready_ids]
+        mode = str(settings.get("pair_selector_mode", "all_within_distance"))
+        threshold = float(settings.get("distance_threshold", DISTANCE_THRESHOLD))
+        pair_selector = make_pair_selector(mode, SquaredDegreeDistance(threshold))
+    if sample_writer is None:
+        root = output_dir or OUT_DIR
+        sample_writer = CopyBidirectionalSampleWriter(
+            source_dir=source_dir or SOURCE_DIR,
+            input_dir=root / "train_A",
+            output_dir=root / "train_B",
+            label_dir=root / "train_cond",
+            prefix_int=str(settings.get("prefix_int", "int")),
+            prefix_out=str(settings.get("prefix_out", "out")),
+            prefix_ins=str(settings.get("prefix_ins", "ins")),
+        )
     sample_writer.prepare()
     count = 0
 
