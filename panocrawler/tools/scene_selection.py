@@ -73,7 +73,10 @@ def route_metrics(scene, accepted, steps, references, max_offset):
         previous = i
 
     triples = []
+    details = []
     for segment in segments:
+        distances = lengths[segment[0] : segment[-1]]
+        start = len(triples)
         for n in range(1, len(segment) - 1):
             a, m, b = segment[n - 1 : n + 2]
             if ids[m] not in references or ids[a] in references or ids[b] in references:
@@ -92,12 +95,21 @@ def route_metrics(scene, accepted, steps, references, max_offset):
                         "cross_track_m": offset,
                     }
                 )
+        details.append(
+            {
+                "point_count": len(segment),
+                "length_m": sum(distances),
+                "max_spacing_m": max(distances, default=None),
+                "triplet_count": len(triples) - start,
+            }
+        )
     total = sum(lengths)
     return {
         "original_count": len(ids),
         "quality_accepted_count": len(accepted),
         "quality_accepted_ratio": len(accepted) / len(ids),
         "segments": [[ids[i] for i in group] for group in segments],
+        "segment_metrics": details,
         "longest_segment_count": max(map(len, segments), default=0),
         "median_spacing_m": statistics.median(retained) if retained else None,
         "max_spacing_m": max(retained, default=None),
@@ -108,6 +120,26 @@ def route_metrics(scene, accepted, steps, references, max_offset):
         "max_gap_m": max((g["route_length_m"] for g in gaps), default=None),
         "geometric_triplets": triples,
     }
+
+
+def qualifying_segments(metrics, policy):
+    """Require the requested observations and span on one uninterrupted path."""
+    route = policy.get("purpose") == "route"
+    points = policy.get("min_contiguous_points", 3)
+    length = policy.get("min_segment_length_m", 0)
+    count = policy.get("min_triplets", 0 if route else 1)
+    check(type(points) is int and points >= 3, "invalid continuous point count")
+    check(
+        type(length) in (int, float) and math.isfinite(length) and length >= 0, "invalid segment length"
+    )
+    check(type(count) is int and (count == 0 if route else count >= 1), "invalid triplet count")
+    return [
+        i
+        for i, detail in enumerate(metrics["segment_metrics"])
+        if detail["point_count"] >= points
+        and detail["length_m"] >= length
+        and detail["triplet_count"] >= count
+    ]
 
 
 def select(root, package, review):
@@ -133,6 +165,8 @@ def select(root, package, review):
         "invalid quality labels",
     )
     policy = review.get("selection", {})
+    purpose = policy.get("purpose", "triplet")
+    check(purpose in {"triplet", "route"}, "invalid selection purpose")
     stratum = policy.get("stratum", "standard")
     check(stratum in {"standard", "difficult"}, "invalid scene stratum")
     references = policy.get("held_out_ids", [])
@@ -168,7 +202,9 @@ def select(root, package, review):
         blockers.append("season_or_construction_review")
     if "duplicate_view" in scene["flags"]:
         blockers.append("duplicate_view")
-    if limit is None or not references:
+    if purpose == "route":
+        check(not references and limit is None, "route selection cannot consume held-out views")
+    elif limit is None or not references:
         blockers.append("evaluation_policy")
     observations = []
     accepted = set()
@@ -202,20 +238,24 @@ def select(root, package, review):
             }
         )
     metrics = None
+    eligible = []
     if not protected:
         steps = verified_steps(root, scene)
         maximum = policy.get("max_spacing_m", 15)
         minimum = policy.get("min_route_coverage", 0)
-        count = policy.get("min_triplets", 1)
         check(type(maximum) in (int, float) and 0 < maximum <= 15, "invalid spacing")
         check(type(minimum) in (int, float) and 0 <= minimum <= 1, "invalid coverage")
-        check(type(count) is int and count >= 1, "invalid triplet count")
         steps = {i for i in steps if scene["adjacency"][i]["distance_m"] <= maximum}
         metrics = route_metrics(scene, accepted, steps, set(references), limit)
         if metrics["route_coverage"] is None or metrics["route_coverage"] < minimum:
             blockers.append("insufficient_coverage")
-        if limit is not None and references and len(metrics["geometric_triplets"]) < count:
-            blockers.append("insufficient_triplets")
+        qualifying = qualifying_segments(metrics, policy)
+        if not qualifying and "evaluation_policy" not in blockers:
+            blockers.append(
+                "insufficient_continuous_route" if purpose == "route" else "insufficient_triplets"
+            )
+        if not blockers:
+            eligible = qualifying
     disposition = "hold"
     if protected:
         disposition = "protected_history"
@@ -244,7 +284,9 @@ def select(root, package, review):
         "selection": policy,
         "observations": observations,
         "metrics": metrics,
-        "eligible_triplet_count": 0 if blockers else len(metrics["geometric_triplets"]),
+        "purpose": purpose,
+        "eligible_segment_indices": eligible,
+        "eligible_triplet_count": sum(metrics["segment_metrics"][i]["triplet_count"] for i in eligible),
         "blockers": blockers,
         "disposition": disposition,
     }

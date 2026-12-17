@@ -9,7 +9,7 @@ from PIL import Image
 
 from panocrawler.tools.scene_package import verify_package
 from panocrawler.tools.scenes import digest, save
-from panocrawler.tools.scene_selection import route_metrics, select, write_selection
+from panocrawler.tools.scene_selection import qualifying_segments, route_metrics, select, write_selection
 from run_acquisition import export_package
 
 RELEASE = "a" * 64
@@ -248,6 +248,10 @@ def test_gap_breaks_route_without_renumbering():
     stats = route_metrics(scene, set("abcefg"), set(range(6)), set("bf"), 0.1)
     assert stats["segments"] == [list("abc"), list("efg")]
     assert stats["longest_segment_count"] == 3
+    assert qualifying_segments(stats, {"min_triplets": 2}) == []
+    assert qualifying_segments(stats, {"min_contiguous_points": 4}) == []
+    assert qualifying_segments(stats, {"min_segment_length_m": 12}) == []
+    assert qualifying_segments(stats, {"min_segment_length_m": 11}) == [0, 1]
     assert stats["max_gap_m"] == pytest.approx(11.12)
     assert stats["route_coverage"] == pytest.approx(4 / 6)
     assert [t["reference"] for t in stats["geometric_triplets"]] == ["b", "f"]
@@ -284,6 +288,16 @@ def test_selection_keeps_evidence_and_protects_history(dataset, tmp_path):
     )
     assert select(root, package, review)["eligible_triplet_count"] == 1
     assert select(root, verify_package(root, RELEASE), review)["eligible_triplet_count"] == 0
+    route = dict(review, selection={"purpose": "route", "min_contiguous_points": 3})
+    result = select(root, package, route)
+    assert result["eligible_segment_indices"] == [0]
+    assert result["eligible_triplet_count"] == 0
+    assert result["disposition"] == "scene_candidate"
+    route["selection"]["min_contiguous_points"] = 4
+    assert select(root, package, route)["disposition"] == "hold"
+    route["selection"]["held_out_ids"] = ["b"]
+    with pytest.raises(ValueError, match="held-out"):
+        select(root, package, route)
     review["selection"]["max_spacing_m"] = 4
     assert select(root, package, review)["metrics"]["longest_segment_count"] == 1
     del review["selection"]["max_spacing_m"]

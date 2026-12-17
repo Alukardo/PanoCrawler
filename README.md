@@ -266,12 +266,20 @@ The caller supplies history from the research registry.
   Preserve `capture_defect` as a system limitation. Use `large_blur` for confirmed
   severe blur with a textual `region` and `reason` in `quality_review.blur_evidence`
   keyed by ID. Missing evidence or `unreviewed` keeps the decision pending.
-- In `selection`, specify `held_out_ids` and a task-specific `max_cross_track_m`.
+- For `selection.purpose: triplet` (default), specify `held_out_ids` and a task-specific `max_cross_track_m`.
   Only consecutive triples with a reserved middle point and two non-reserved
   endpoints count. Geometry candidates are reported separately from eligible
-  counts. Set `stratum` to `standard` or `difficult`. Optional `max_spacing_m`
-  (default 15), `min_route_coverage` (default 0) and `min_triplets` (default 1)
-  allow purpose-specific screening. Defaults describe structural feasibility.
+  counts. Each qualifying segment must meet `min_triplets` (default 1).
+- For continuous playback use `selection.purpose: route` on a route with no
+  reserved references. Omit the triplet settings. For a requested sequence of
+  eight consecutive transitions, set `min_contiguous_points` to 9.
+- Both purposes support `stratum` (`standard` or `difficult`), `max_spacing_m`
+  (default 15), and `min_route_coverage` (default 0 across the original route).
+  Set `min_contiguous_points` (default 3) and `min_segment_length_m` (default 0)
+  from the task. Each segment must independently meet both bounds.
+  `eligible_segment_indices` uses zero-based positions in `metrics.segments`
+  and `metrics.segment_metrics`. Only eligible segments contribute to the
+  eligible triplet count. Defaults describe structural feasibility.
 
 Each retained edge must be an original reciprocal neighbor pair with consistent
 distance. Missing points break the chain. Coverage is retained edge length
