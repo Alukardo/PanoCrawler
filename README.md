@@ -162,3 +162,60 @@ entry point.
 Google Maps Platform applies separate restrictions to Street View storage,
 bulk downloading, and machine-learning use. Using the official API does not by
 itself grant permission for training or redistribution.
+
+## Scene review at acquisition export
+
+The bounded launcher keeps raw downloads and the private provider cache under
+`collection/`. It writes the delivery under `dataset/`, verifies it, then
+publishes the archive. Each ready sequence is a **candidate group**. Its
+`scenes/<sequence_id>/review-v1.json` covers all views, image and evidence
+hashes, adjacent steps, pose (CSV pitch preserves provider tilt), observed
+dates, image checks and intermediate-view geometry. Delivery includes only
+selected provider fields. Preserve attribution when displaying imagery.
+
+Run the read-only check on an unpacked package using an independently recorded
+producer release digest. Optional service configuration supplies trusted pins.
+
+```sh
+python -B run_acquisition.py --verify-package "$PACKAGE" --expected-release "$RELEASE_SHA256"
+```
+
+The JSON output binds each review to the package digest. Retain that digest
+outside the package to detect replacement of the entire manifest and payload.
+Older acquisition packages are reviewed in memory. Legacy CSV collections
+return counts and a review requirement. Preserve original inputs and prior
+reviews, including groups with device defects or earlier research use.
+
+### Capture evidence
+
+Street View [metadata](https://developers.google.com/maps/documentation/tile/streetview)
+can supply a date and neighboring panoramas. Keep the available date precision.
+Request sessions authorize API calls. Cache time and export time describe data
+handling. Copyright years describe attribution. None identifies a shared shoot.
+
+Only register independently authenticated public capture records in the private
+service config's `capture_sources` mapping. Each key is a sequence ID. Its value
+contains a local `path` and independently recorded `sha256`. The source JSON has
+exactly three fields:
+
+- `basis` is `provider_capture_sequence` or `recorded_capture_session`.
+- `session_id` identifies the original shoot.
+- `observations` lists every `pano_id` in sequence order with `captured_at` and
+  `time_precision`. Use timezone-aware ISO timestamps with `second` or
+  `subsecond`, or null and `unknown` for missing timestamps.
+
+The exporter checks the pin and copies the original public record verbatim as
+`source.json`, linked by `capture-session.json`. Missing evidence leaves a group
+pending. A reader without the external pin flags the source for verification.
+Keep the underlying provider or device log under the operator's control.
+
+### Advisory checks
+
+Review endpoint progress, cross-track distance and the original views together.
+The initial off-axis flag uses 10% of endpoint distance. The image screen uses
+32 tiles. Low contrast (standard deviation below 8 grayscale levels) is recorded
+separately. Eight or more other tiles with horizontal second-difference standard
+deviation below 4 trigger a blur review. A mean luma spread above 30 triggers
+lighting review. These are triage settings. Confirm scene boundaries, shadows,
+texture and equipment defects visually. The receiving project manages historical
+use, reference eligibility and experiment decisions.
