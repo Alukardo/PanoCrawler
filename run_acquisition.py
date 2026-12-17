@@ -23,6 +23,7 @@ from PIL import Image
 
 from panocrawler.tools.scene_package import (
     build_reviews,
+    load_capture_pins,
     project_provider,
     verify_package,
 )
@@ -239,7 +240,9 @@ def run_request(root: Path, service: dict, request: dict, binding: dict) -> dict
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument('--service-config', type=Path)
+    trust = parser.add_mutually_exclusive_group()
+    trust.add_argument('--service-config', type=Path)
+    trust.add_argument('--capture-pins', type=Path, help='Independent source hashes for --verify-package')
     parser.add_argument('--verify-package', type=Path)
     parser.add_argument('--expected-release')
     parser.add_argument('--verify', action='store_true')
@@ -248,7 +251,10 @@ def main() -> None:
     if args.verify_package:
         if not args.expected_release or args.request or args.verify:
             parser.error('--verify-package requires --expected-release and no collection action')
-        sources = json.loads(args.service_config.read_text()).get('capture_sources') if args.service_config else None
+        pin_file = args.capture_pins or args.service_config
+        sources = None
+        if pin_file:
+            sources = load_capture_pins(pin_file, args.verify_package, service_config=bool(args.service_config))
         print(json.dumps(verify_package(args.verify_package, args.expected_release, sources)))
         return
     if not args.service_config:

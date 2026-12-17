@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0-rc.2 (candidate)
+
+- Accept independent digest files through `--capture-pins` during offline
+  package verification. Reject in-package pins and malformed digests.
+
 ## 1.1.0-rc.1 (candidate)
 
 - Add whole-group scene reviews and read-only verification of acquisition packages.

@@ -29,6 +29,24 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
 
 
+def load_capture_pins(path: Path, package: Path, *, service_config=False):
+    """Only trust a separately supplied digest list outside the inspected package."""
+    check(not path.resolve().is_relative_to(package.resolve()), "capture pins must be external")
+    document = read(path)
+    check(isinstance(document, dict), "invalid pin file")
+    sources = document.get("capture_sources", {} if service_config else None)
+    check(isinstance(sources, dict), "capture_sources must be a mapping")
+    for sid, item in sources.items():
+        identifier(sid)
+        check(
+            isinstance(item, dict)
+            and isinstance(item.get("sha256"), str)
+            and re.fullmatch("[0-9a-f]{64}", item["sha256"]),
+            "invalid capture source digest",
+        )
+    return sources
+
+
 def capture_status(report, source_hash, expected_hash):
     """Classify continuity separately from package integrity and research eligibility."""
     if source_hash:
@@ -126,7 +144,8 @@ def build_reviews(root, manifest, trusted, *, writing=False):
         elif manifest.get("scene_schema_version") or target.exists():
             check(read(target) == json.loads(json.dumps(report)), "scene review mismatch")
         expected = trusted.get(sid, {}).get("sha256")
-        report["capture_status"] = capture_status(report, digest(origin) if source else None, expected)
+        source_hash = report["evidence_sha256"].get(f"scenes/{sid}/source.json")
+        report["capture_status"] = capture_status(report, source_hash, expected)
         if source:
             report["source_pin_verified"] = report["capture_status"] == "verified"
             if not report["source_pin_verified"]:

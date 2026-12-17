@@ -2,6 +2,7 @@
 
 import csv
 import json
+import sys
 
 import pytest
 from PIL import Image
@@ -208,3 +209,30 @@ def test_prior_review_replay(dataset):
     item.update(path="scenes/group/review-v1.json", sha256=digest(prior), bytes=prior.stat().st_size)
     save(path, manifest)
     assert verify_package(root, RELEASE)["scenes"][0]["schema_version"] == 1
+
+
+def test_external_pin_cli(dataset, monkeypatch, capsys):
+    from run_acquisition import main
+
+    root, pins = pack(dataset, source=fixture_source())
+    pin_file = dataset.parent / "pins.json"
+    record = {"capture_sources": {"group": {"sha256": pins["group"]["sha256"]}}}
+    save(pin_file, record)
+    args = [
+        "run_acquisition.py",
+        "--verify-package",
+        str(root),
+        "--expected-release",
+        RELEASE,
+        "--capture-pins",
+    ]
+    monkeypatch.setattr(sys, "argv", [*args, str(pin_file)])
+    main()
+    scene = json.loads(capsys.readouterr().out)["scenes"][0]
+    assert scene["capture_status"] == "verified"
+    save(pin_file, {"capture_sources": {"group": {"sha256": "invalid"}}})
+    with pytest.raises(ValueError, match="digest"):
+        main()
+    monkeypatch.setattr(sys, "argv", [*args, str(root / "acquisition-manifest.json")])
+    with pytest.raises(ValueError, match="external"):
+        main()

@@ -209,7 +209,9 @@ The exporter checks the pin and copies the original public record verbatim as
 pending. A reader without the external pin flags the source for verification.
 Keep the underlying provider or device log under the operator's control.
 
-During verification pass `--service-config` to resolve the independent
+For offline verification pass `--capture-pins FILE` with a separate JSON file
+outside the unpacked package. Share only sequence IDs and digest values with
+the receiver. The existing `--service-config` option also resolves the independent
 `capture_sources[sequence_id].sha256` pin. Hash the exact bytes of the file
 named by `capture-session.json` in its `source` field. Both files must be bound
 by the acquisition manifest. The verifier computes `capture_status` at read
