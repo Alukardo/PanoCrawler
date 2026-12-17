@@ -348,3 +348,27 @@ def test_detail_loss_requires_a_broad_transition_and_handles_the_seam():
     assert detail_loss(pixels)["possible_detail_loss"]
     pixels[352:, 90:94] = 180
     assert not detail_loss(pixels)["possible_detail_loss"]
+
+
+def test_boundary_localizes_late_loss_across_seam():
+    pixels = np.full((512, 1024), 100.0)
+    pixels[:, ::2] = 112
+    pixels[432:, :128] = 100
+    pixels[432:, -128:] = 100
+    report = detail_loss(pixels)
+    assert not report["possible_detail_loss"]
+    boundary = report["boundary"]
+    assert boundary["possible_blur_boundary"]
+    assert boundary["coherent_columns"] == 8
+    assert boundary["onset_y_by_column"] == [432] * 4 + [None] * 24 + [432] * 4
+    pixels[432:, 90:94] = 180
+    assert not detail_loss(pixels)["boundary"]["possible_blur_boundary"]
+
+
+def test_boundary_requires_consistent_height_and_texture():
+    pixels = np.full((512, 1024), 100.0)
+    assert not detail_loss(pixels)["boundary"]["possible_blur_boundary"]
+    pixels[:, ::2] = 112
+    pixels[336:, :128] = 100
+    pixels[416:, 128:256] = 100
+    assert detail_loss(pixels)["boundary"]["coherent_columns"] == 4

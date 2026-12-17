@@ -310,3 +310,13 @@ two tile rows below and remain low for one more tile row. Eight consecutive
 affected columns, including across the panorama seam, prompt visual review.
 Check lane paint, wheel edges and paving joints against neighboring views.
 This advisory signal leaves archived reviews and human selection decisions intact.
+
+The optional review signal `detail_loss_screen[pano_id].boundary` estimates
+where detail disappears. In each 32-pixel column, scan rows 288–432 every
+8 pixels. Record the first row where edge density above (32 rows) reaches
+8% and density below (48 rows) stays at or below 1% on average.
+`onset_y_by_column` uses zero-based pixels from the top and null for missing
+transitions. Adjacent heights may differ by up to 32 pixels, including across
+the seam. `possible_blur_boundary` indicates at least eight coherent columns.
+Inspect the original image for remaining road markings, clipping and camera
+occlusion. Coordinates are coarse review cues. They never change eligibility.

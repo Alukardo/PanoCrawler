@@ -121,6 +121,44 @@ def capture_record(source, sequence, rows):
     )
 
 
+def loss_boundary(pixels):
+    """Locate sustained detail loss in 32-pixel columns, sampling every 8 rows."""
+    # Keep isolated markings visible: a sharp stripe in either direction
+    # contributes to the edge count, even on an otherwise smooth surface.
+    bands = pixels[224:480].astype(np.float32).reshape(256, 32, 32)
+    dx = (np.abs(np.diff(bands, axis=2)) > 2).mean(axis=2)
+    dy = (np.abs(np.diff(bands, axis=0)) > 2).mean(axis=2)
+
+    # Only count vertical differences entirely inside each comparison window.
+    def density(start, stop):
+        return np.maximum(dx[start:stop].mean(axis=0), dy[start : stop - 1].mean(axis=0))
+
+    boundary = np.full(32, -1, dtype=int)
+    for row in range(64, 209, 8):
+        above = density(row - 32, row)
+        below = density(row, row + 48)
+        onset = (above >= 0.08) & (below <= 0.01) & (boundary < 0)
+        boundary[onset] = row + 224
+
+    # A coherent front can wrap at the panorama seam.
+    previous = -1
+    longest = run = 0
+    for y in boundary.tolist() * 2:
+        if y < 0:
+            run = 0
+        elif previous >= 0 and abs(y - previous) <= 32:
+            run = min(run + 1, 32)
+        else:
+            run = 1
+        longest = max(longest, run)
+        previous = y
+    return {
+        "onset_y_by_column": [None if y < 0 else y for y in boundary.tolist()],
+        "coherent_columns": longest,
+        "possible_blur_boundary": longest >= 8,
+    }
+
+
 def detail_loss(pixels):
     """Screen 1024x512 panoramas for broad lower-field loss of fine edges."""
     # Compare vertical bands above the nadir. Count sharp transitions in both
@@ -142,6 +180,7 @@ def detail_loss(pixels):
         "transition_columns": int(mask.sum()),
         "longest_run": min(longest, 32),
         "possible_detail_loss": longest >= 8,
+        "boundary": loss_boundary(pixels),
     }
 
 
