@@ -9,6 +9,7 @@ from PIL import Image
 
 from panocrawler.tools.scene_package import verify_package
 from panocrawler.tools.scenes import digest, save
+from panocrawler.tools.scene_selection import route_metrics, select, write_selection
 from run_acquisition import export_package
 
 RELEASE = "a" * 64
@@ -236,3 +237,76 @@ def test_external_pin_cli(dataset, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [*args, str(root / "acquisition-manifest.json")])
     with pytest.raises(ValueError, match="external"):
         main()
+
+
+def test_gap_breaks_route_without_renumbering():
+    scene = {
+        "ordered_observation_ids": list("abcdefg"),
+        "observations": [{"coordinates": (0, i * 0.00005)} for i in range(7)],
+        "adjacency": [{"distance_m": 5.56} for _ in range(6)],
+    }
+    stats = route_metrics(scene, set("abcefg"), set(range(6)), set("bf"), 0.1)
+    assert stats["segments"] == [list("abc"), list("efg")]
+    assert stats["longest_segment_count"] == 3
+    assert stats["max_gap_m"] == pytest.approx(11.12)
+    assert stats["route_coverage"] == pytest.approx(4 / 6)
+    assert [t["reference"] for t in stats["geometric_triplets"]] == ["b", "f"]
+    assert not route_metrics(scene, set("abc"), {0}, {"b"}, 0.1)["geometric_triplets"]
+    assert not route_metrics(scene, set("abc"), {0, 1}, {"b", "c"}, 0.1)["geometric_triplets"]
+
+
+def test_selection_keeps_evidence_and_protects_history(dataset, tmp_path):
+    metadata = dataset / "provider-metadata.json"
+    cache = json.loads(metadata.read_text())
+    for pid in cache:
+        cache[pid]["metadata"]["links"] = [{"panoId": other} for other in cache if other != pid]
+    save(metadata, cache)
+    root, pins = pack(dataset, source=fixture_source())
+    package = verify_package(root, RELEASE, pins)
+    review = dict(
+        schema_version=1,
+        sequence_id="group",
+        expected_release=RELEASE,
+        package_sha256=package["package_sha256"],
+        ordered_observation_ids=list("abc"),
+        historical_use="none_found",
+        historical_review_basis="fixture",
+        spatial_review=dict(
+            status="confirmed_nearby", changes="consistent", reviewer="test", basis="fixture"
+        ),
+        quality_review=dict(
+            reviewer="test",
+            basis="fixture",
+            illumination="consistent",
+            observations=dict.fromkeys("abc", "low_texture"),
+        ),
+        selection=dict(held_out_ids=["b"], max_cross_track_m=0.1),
+    )
+    assert select(root, package, review)["eligible_triplet_count"] == 1
+    assert select(root, verify_package(root, RELEASE), review)["eligible_triplet_count"] == 0
+    review["selection"]["max_spacing_m"] = 4
+    assert select(root, package, review)["metrics"]["longest_segment_count"] == 1
+    del review["selection"]["max_spacing_m"]
+    quality = review["quality_review"]
+    quality["observations"]["b"] = "large_blur"
+    assert select(root, package, review)["observations"][1]["action"] == "pending"
+    quality["blur_evidence"] = {"b": {"reason": "severe blur", "region": "lower centre"}}
+    result = select(root, package, review)
+    assert result["observations"][1]["action"] == "exclude_from_selection"
+    assert result["metrics"]["segments"] == [["a"], ["c"]]
+    assert result["metrics"]["route_coverage"] == 0
+    assert result["eligible_triplet_count"] == 0
+    quality["observations"]["b"] = "capture_defect"
+    assert select(root, package, review)["observations"][1]["action"] == "system_limitation"
+    review["frozen"] = True
+    assert select(root, package, review)["disposition"] == "protected_history"
+    review.update(frozen=False, historical_use="used")
+    source = tmp_path / "review.json"
+    output = tmp_path / "selection-0001.json"
+    save(source, review)
+    assert write_selection(root, package, source, output)["metrics"] is None
+    with pytest.raises(FileExistsError):
+        write_selection(root, package, source, output)
+    with pytest.raises(ValueError, match="outside"):
+        write_selection(root, package, source, root / "selection.json")
+    assert verify_package(root, RELEASE, pins) == package

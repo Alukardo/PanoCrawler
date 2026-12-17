@@ -245,9 +245,14 @@ def main() -> None:
     trust.add_argument('--capture-pins', type=Path, help='Independent source hashes for --verify-package')
     parser.add_argument('--verify-package', type=Path)
     parser.add_argument('--expected-release')
+    parser.add_argument('--scene-review', type=Path)
+    parser.add_argument('--selection-output', type=Path)
     parser.add_argument('--verify', action='store_true')
     parser.add_argument('--request', type=Path)
     args = parser.parse_args()
+    if args.scene_review or args.selection_output:
+        if not (args.verify_package and args.scene_review and args.selection_output):
+            parser.error('selection requires --verify-package, --scene-review and --selection-output')
     if args.verify_package:
         if not args.expected_release or args.request or args.verify:
             parser.error('--verify-package requires --expected-release and no collection action')
@@ -255,7 +260,12 @@ def main() -> None:
         sources = None
         if pin_file:
             sources = load_capture_pins(pin_file, args.verify_package, service_config=bool(args.service_config))
-        print(json.dumps(verify_package(args.verify_package, args.expected_release, sources)))
+        result = verify_package(args.verify_package, args.expected_release, sources)
+        if args.scene_review:
+            from panocrawler.tools.scene_selection import write_selection
+
+            result = write_selection(args.verify_package, result, args.scene_review, args.selection_output)
+        print(json.dumps(result))
         return
     if not args.service_config:
         parser.error('--service-config required')

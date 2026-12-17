@@ -239,3 +239,43 @@ screen for replay. A mean luma spread above 30 triggers
 lighting review. These are triage settings. Confirm scene boundaries, shadows,
 texture and equipment defects visually. The receiving project manages historical
 use, reference eligibility and experiment decisions.
+
+## Offline scene selection (1.2 development)
+
+After whole-scene acquisition, run the verifier with a separately reviewed
+JSON file and a fresh revision path outside the package. Use a trusted release
+digest and the optional external capture pins described above.
+
+```sh
+python -B run_acquisition.py --verify-package "$PACKAGE" --expected-release "$RELEASE_SHA256" \
+  --capture-pins "$PINS" --scene-review "$REVIEW" --selection-output selection-0001.json
+```
+
+Start from the matching scene in the verification output. Set the independent
+review schema to `schema_version: 1`. Keep the exact `sequence_id`, `package_sha256`,
+`expected_release` and `ordered_observation_ids`. Supply `historical_use`
+(`used`, `frozen`, `unknown`, or `none_found`) and `historical_review_basis`.
+Used or frozen inputs, including `frozen: true`, are protected as a group.
+The caller supplies history from the research registry.
+
+- Record `reviewer` and `basis` in both review sections. After checking place,
+  season and construction, set `spatial_review.status` to `confirmed_nearby` and
+  `spatial_review.changes` to `consistent` only when supported. Review lighting
+  separately in `quality_review.illumination`.
+- Label every ID in `quality_review.observations`. Keep `clear` and `low_texture`.
+  Preserve `capture_defect` as a system limitation. Use `large_blur` for confirmed
+  severe blur with a textual `region` and `reason` in `quality_review.blur_evidence`
+  keyed by ID. Missing evidence or `unreviewed` keeps the decision pending.
+- In `selection`, specify `held_out_ids` and a task-specific `max_cross_track_m`.
+  Only consecutive triples with a reserved middle point and two non-reserved
+  endpoints count. Geometry candidates are reported separately from eligible
+  counts. Set `stratum` to `standard` or `difficult`. Optional `max_spacing_m`
+  (default 15), `min_route_coverage` (default 0) and `min_triplets` (default 1)
+  allow purpose-specific screening. Defaults describe structural feasibility.
+
+Each retained edge must be an original reciprocal neighbor pair with consistent
+distance. Missing points break the chain. Coverage is retained edge length
+divided by original route length. Gaps measure original route distance between
+disconnected retained points. Inspect segments and gaps before deciding on
+targeted recollection. Keep the source package and previous selections intact.
+The output is a candidate list for research review.
