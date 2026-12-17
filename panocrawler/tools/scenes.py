@@ -121,7 +121,7 @@ def capture_record(source, sequence, rows):
     )
 
 
-def image_metrics(path):
+def image_metrics(path, version):
     with Image.open(path) as image:
         check(image.format == "PNG" and image.size == (1024, 512), "invalid panorama")
         image.verify()
@@ -130,14 +130,18 @@ def image_metrics(path):
     tiles = pixels.reshape(4, 128, 8, 128).transpose(0, 2, 1, 3)
     contrast = tiles.std(axis=(2, 3))
     detail = np.diff(tiles, n=2, axis=3).std(axis=(2, 3))
+    soft = (contrast >= 8) & (detail < 4)
+    if version >= 2:
+        vertical = np.diff(tiles, n=2, axis=2).std(axis=(2, 3))
+        soft = soft[2:] & (vertical[2:] < 4)
     return dict(
         mean_luma=round(float(pixels.mean()), 2),
         low_texture_tiles=int((contrast < 8).sum()),
-        soft_detail_tiles=int(((contrast >= 8) & (detail < 4)).sum()),
+        soft_detail_tiles=int(soft.sum()),
     )
 
 
-def review(root, sequence, rows, edges, images, cache, source):
+def review(root, sequence, rows, edges, images, cache, source, version):
     ids = [r["pano_id"] for r in rows]
     check(len(ids) >= 3 and len(set(ids)) == len(ids), "invalid membership")
     coords = [(float(r["lat"]), float(r["lon"])) for r in rows]
@@ -170,11 +174,11 @@ def review(root, sequence, rows, edges, images, cache, source):
             and image["capture_date"] == row["date"],
             "image order or identity conflict",
         )
-        metrics = image_metrics(root / image["path"])
+        metrics = image_metrics(root / image["path"], version)
         check(
             (image["quality"]["width"], image["quality"]["height"]) == (1024, 512), "dimension mismatch"
         )
-        if metrics["soft_detail_tiles"] >= 8:
+        if metrics["soft_detail_tiles"] >= (8 if version == 1 else 4):
             flags.add("possible_large_blur")
         entry = cache.get(pid)
         if not entry:
@@ -242,7 +246,7 @@ def review(root, sequence, rows, edges, images, cache, source):
     if not source:
         flags.add("capture_session_unverified")
     return dict(
-        schema_version=1,
+        schema_version=version,
         sequence_id=sequence,
         ordered_observation_ids=ids,
         adjacency=[

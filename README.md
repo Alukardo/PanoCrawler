@@ -168,7 +168,7 @@ itself grant permission for training or redistribution.
 The bounded launcher keeps raw downloads and the private provider cache under
 `collection/`. It writes the delivery under `dataset/`, verifies it, then
 publishes the archive. Each ready sequence is a **candidate group**. Its
-`scenes/<sequence_id>/review-v1.json` covers all views, image and evidence
+`scenes/<sequence_id>/review-v2.json` covers all views, image and evidence
 hashes, adjacent steps, pose (CSV pitch preserves provider tilt), observed
 dates, image checks and intermediate-view geometry. Delivery includes only
 selected provider fields. Preserve attribution when displaying imagery.
@@ -209,13 +209,31 @@ The exporter checks the pin and copies the original public record verbatim as
 pending. A reader without the external pin flags the source for verification.
 Keep the underlying provider or device log under the operator's control.
 
+During verification pass `--service-config` to resolve the independent
+`capture_sources[sequence_id].sha256` pin. Hash the exact bytes of the file
+named by `capture-session.json` in its `source` field. Both files must be bound
+by the acquisition manifest. The verifier computes `capture_status` at read
+time. Only `verified` exposes the session reference and precise timestamps.
+
+| Status | Meaning |
+|---|---|
+| verified | The ordered source matches the independent digest and passes consistency checks. |
+| inferred | Shared provider date, reciprocal adjacency, distinct views and spacing support continuity. |
+| unknown | Evidence or an independent pin is missing. |
+| conflict | The pin differs or provider dates disagree across views. |
+
+A broken manifest or invalid session contract stops verification. Consumers must
+recheck their own pins before using timestamps. All groups still require review.
+
 ### Advisory checks
 
 Review endpoint progress, cross-track distance and the original views together.
 The initial off-axis flag uses 10% of endpoint distance. The image screen uses
 32 tiles. Low contrast (standard deviation below 8 grayscale levels) is recorded
-separately. Eight or more other tiles with horizontal second-difference standard
-deviation below 4 trigger a blur review. A mean luma spread above 30 triggers
+separately. Version 2 triggers a blur review when at least four of the lower
+16 tiles have sufficient contrast and both horizontal and vertical second-difference
+standard deviations below 4. Version 1 keeps its original whole-image horizontal
+screen for replay. A mean luma spread above 30 triggers
 lighting review. These are triage settings. Confirm scene boundaries, shadows,
 texture and equipment defects visually. The receiving project manages historical
 use, reference eligibility and experiment decisions.

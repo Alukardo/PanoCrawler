@@ -106,6 +106,7 @@ def test_no_session_or_texture_inference(dataset):
     first = verify_package(root, RELEASE)
     assert first == verify_package(root, RELEASE)
     report = first["scenes"][0]
+    assert report["capture_status"] == "unknown"
     assert report["capture_evidence"] is None
     assert "possible_large_blur" not in report["flags"]
     assert report["observations"][0]["quality"]["low_texture_tiles"] == 32
@@ -114,12 +115,13 @@ def test_no_session_or_texture_inference(dataset):
     assert "private" in (dataset / "provider-metadata.json").read_text()
     assert report == verify_package(root, RELEASE)["scenes"][0]
     second, _ = pack(dataset, "second")
-    assert digest(root / "scenes/group/review-v1.json") == digest(second / "scenes/group/review-v1.json")
+    assert digest(root / "scenes/group/review-v2.json") == digest(second / "scenes/group/review-v2.json")
 
 
 def test_session_pin_and_tamper(dataset):
     root, pins = pack(dataset, source=fixture_source())
     scene = verify_package(root, RELEASE, pins)["scenes"][0]
+    assert scene["capture_status"] == "verified"
     assert scene["source_pin_verified"] and scene["evaluation_observations"] == ["b"]
     assert not verify_package(root, RELEASE)["scenes"][0]["capture_evidence"]
     (root / "scenes/group/source.json").write_text("{}")
@@ -160,6 +162,8 @@ def test_unpinned_source_and_manifest_tamper(dataset):
     root, pins = pack(dataset, source=fixture_source())
     pins["group"]["sha256"] = "0" * 64
     report = verify_package(root, RELEASE, pins)["scenes"][0]
+    assert report["capture_status"] == "conflict"
+    assert all(p["captured_at"] is None for p in report["observations"])
     assert "capture_source_unverified" in report["flags"]
     path = root / "acquisition-manifest.json"
     original = json.loads(path.read_text())
@@ -175,3 +179,32 @@ def test_legacy_read_only(dataset):
         status="legacy_review_required", groups=1, observations=3
     )
     assert digest(dataset / "info.csv") == before
+
+
+def test_reciprocal_links_allow_only_inference(dataset):
+    path = dataset / "provider-metadata.json"
+    cache = json.loads(path.read_text())
+    for pid in cache:
+        cache[pid]["metadata"]["links"] = [{"panoId": other} for other in cache if other != pid]
+    save(path, cache)
+    root, _ = pack(dataset)
+    report = verify_package(root, RELEASE)["scenes"][0]
+    assert report["schema_version"] == 2
+    assert report["capture_status"] == "inferred"
+    assert report["capture_evidence"] is None
+
+
+def test_prior_review_replay(dataset):
+    from panocrawler.tools.scene_package import build_reviews
+
+    root, _ = pack(dataset)
+    path = root / "acquisition-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["scene_schema_version"] = 1
+    (root / "scenes/group/review-v2.json").unlink()
+    build_reviews(root, manifest, {}, writing=True)
+    item = next(f for f in manifest["files"] if f["path"].endswith("review-v2.json"))
+    prior = root / "scenes/group/review-v1.json"
+    item.update(path="scenes/group/review-v1.json", sha256=digest(prior), bytes=prior.stat().st_size)
+    save(path, manifest)
+    assert verify_package(root, RELEASE)["scenes"][0]["schema_version"] == 1

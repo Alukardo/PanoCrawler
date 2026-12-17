@@ -125,7 +125,7 @@ def export_package(source: Path, job: Path, request: dict, binding: dict, *, sou
     for key in ('max_api_requests', 'max_seconds', 'max_candidate_panoramas'):
         if key in request:
             public_request[key] = int(request[key])
-    result = {'schema_version': 1, 'scene_schema_version': 1, 'producer': 'PanoCrawler',
+    result = {'schema_version': 1, 'scene_schema_version': 2, 'producer': 'PanoCrawler',
               'producer_release_sha256': binding['release_sha256'], 'runtime': binding['runtime'],
               'request': public_request, 'image_count': len(image_records), 'images': image_records,
               'ready_sequence_ids': sorted(ready), 'edge_count': len(selected_edges),

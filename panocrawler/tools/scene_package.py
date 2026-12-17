@@ -29,7 +29,25 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
 
 
+def capture_status(report, source_hash, expected_hash):
+    """Classify continuity separately from package integrity and research eligibility."""
+    if source_hash:
+        if expected_hash is None:
+            return "unknown"
+        return "verified" if source_hash == expected_hash else "conflict"
+    if expected_hash:
+        return "unknown"
+    dates = {o["provider_date"] for o in report["observations"]}
+    if len(dates - {None}) > 1:
+        return "conflict"
+    gaps = {"missing_provider_metadata", "duplicate_view", "spacing_review", "adjacency_review"}
+    if None in dates or gaps.intersection(report["flags"]):
+        return "unknown"
+    return "inferred"
+
+
 def build_reviews(root, manifest, trusted, *, writing=False):
+    version = manifest.get("scene_schema_version", 2)
     sequences = table(root / "sequence_manifest.csv")
     ready = sorted(s["sequence_id"] for s in sequences if s["status"] == "ready")
     check(
@@ -81,7 +99,14 @@ def build_reviews(root, manifest, trusted, *, writing=False):
             )
             sessions.add(record)
         report = review(
-            root, sid, ordered, [e for e in edges if e["sequence_id"] == sid], images, cache, source
+            root,
+            sid,
+            ordered,
+            [e for e in edges if e["sequence_id"] == sid],
+            images,
+            cache,
+            source,
+            version,
         )
         report["evidence_sha256"] = {
             p.relative_to(root).as_posix(): digest(p)
@@ -95,16 +120,22 @@ def build_reviews(root, manifest, trusted, *, writing=False):
             )
             if p.exists()
         }
-        target = folder / "review-v1.json"
+        target = folder / f"review-v{version}.json"
         if writing:
             save(target, report)
         elif manifest.get("scene_schema_version") or target.exists():
             check(read(target) == json.loads(json.dumps(report)), "scene review mismatch")
+        expected = trusted.get(sid, {}).get("sha256")
+        report["capture_status"] = capture_status(report, digest(origin) if source else None, expected)
         if source:
-            report["source_pin_verified"] = trusted.get(sid, {}).get("sha256") == digest(origin)
+            report["source_pin_verified"] = report["capture_status"] == "verified"
             if not report["source_pin_verified"]:
                 report["capture_evidence"] = None
                 report["flags"].append("capture_source_unverified")
+                for point in report["observations"]:
+                    point.update(captured_at=None, time_precision="unknown")
+        if report["capture_status"] == "conflict":
+            report["flags"].append("capture_evidence_conflict")
         results.append(report)
     check(set(root.rglob("capture-session.json")) == sessions, "unbound session")
     return results
@@ -130,7 +161,7 @@ def verify_package(root, expected_release, trusted=None):
         and manifest["producer_release_sha256"] == expected_release,
         "producer mismatch",
     )
-    check(manifest.get("scene_schema_version", 1) == 1, "unsupported scene schema")
+    check(manifest.get("scene_schema_version", 1) in (1, 2), "unsupported scene schema")
     indexed = {}
     for item in manifest["files"]:
         name = item["path"]
