@@ -213,7 +213,7 @@ limits are unmet and quota is available. It owns no graph or download logic.
 
 ## Offline Pipelines
 
-- `SS-01..03`: verify package and review identity, reconstruct retained segments,
+- `SS-01..03`: verify package and review identity, exclude whole scenes on blur before segment screening,
   publish a separate selection via `run_acquisition.py --verify-package`.
 - `TP-01..03`: prepare output, generate training pairs, report.
 - `AU-01..03`: load metadata, analyze continuity, emit report.

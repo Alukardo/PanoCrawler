@@ -50,55 +50,6 @@ def verified_steps(root, scene):
     return steps
 
 
-def gap_review(scene, start, end, actions, verified, maximum, references):
-    """Assess a shortcut without adding an edge to the observed route."""
-    points = scene["observations"]
-    left, right = points[start], points[end]
-    a, b = left["coordinates"], right["coordinates"]
-    span = distance(a, b)
-    skipped = points[start + 1 : end]
-    reasons = []
-    if not skipped:
-        reasons.append("original_edge_unavailable")
-    if any(actions[p["pano_id"]] != "exclude_from_selection" for p in skipped):
-        reasons.append("not_confirmed_blur")
-    if any(i not in verified for i in range(start, end)):
-        reasons.append("unverified_original_path")
-    if any(p["pano_id"] in references for p in points[start : end + 1]):
-        reasons.append("reserved_observation")
-    if not 0 < span <= maximum:
-        reasons.append("span_out_of_range")
-    previous = 0
-    trajectory = []
-    for point in skipped:
-        progress = offset = None
-        if span:
-            length = distance(a, point["coordinates"])
-            remaining = distance(point["coordinates"], b)
-            progress = (length**2 + span**2 - remaining**2) / (2 * span**2)
-            offset = math.sqrt(max(0, length**2 - (span * progress) ** 2))
-            if not previous < progress < 1:
-                reasons.append("nonmonotonic_path")
-            if offset > span * 0.1:
-                reasons.append("off_axis_path")
-            previous = progress
-        trajectory.append(
-            {
-                "pano_id": point["pano_id"],
-                "coordinates": point["coordinates"],
-                "pose": point["pose"],
-                "progress": progress,
-                "cross_track_m": offset,
-            }
-        )
-    return {
-        "direct_distance_m": span,
-        "intermediate_poses": trajectory,
-        "reconnection": "keep_split" if reasons else "geometry_review_required",
-        "reasons": sorted(set(reasons)),
-    }
-
-
 def route_metrics(scene, accepted, steps, references, max_offset):
     ids = scene["ordered_observation_ids"]
     points = scene["observations"]
@@ -213,6 +164,7 @@ def select(root, package, review):
         <= {"unreviewed", "low_texture", "clear", "large_blur", "capture_defect"},
         "invalid quality labels",
     )
+    blur_ids = [pid for pid in ids if pid in scene["blur_boundary_ids"] or labels[pid] == "large_blur"]
     policy = review.get("selection", {})
     purpose = policy.get("purpose", "triplet")
     check(purpose in {"triplet", "route"}, "invalid selection purpose")
@@ -240,6 +192,8 @@ def select(root, package, review):
         blockers.append("history")
     if protected:
         blockers.append("protected")
+    if blur_ids:
+        blockers.append("scene_blur")
     if scene["capture_status"] != "verified":
         blockers.append("capture")
     spatial = review["spatial_review"]
@@ -264,17 +218,14 @@ def select(root, package, review):
         detail = quality.get("blur_evidence", {}).get(pid, {})
         if protected:
             action = "protected"
+        elif blur_ids:
+            action = "exclude_scene"
         elif documented(quality):
             if label in {"clear", "low_texture"}:
                 accepted.add(pid)
                 action = "retain"
             elif label == "capture_defect":
                 action = "system_limitation"
-            elif label == "large_blur" and all(
-                isinstance(detail.get(k), str) and detail[k].strip().lower() not in {"", "pending"}
-                for k in ("region", "reason")
-            ):
-                action = "exclude_from_selection"
         if action == "pending" and "pending_observations" not in blockers:
             blockers.append("pending_observations")
         observations.append(
@@ -289,20 +240,14 @@ def select(root, package, review):
         )
     metrics = None
     eligible = []
-    if not protected:
+    if not protected and not blur_ids:
         steps = verified_steps(root, scene)
         maximum = policy.get("max_spacing_m", 15)
         minimum = policy.get("min_route_coverage", 0)
         check(type(maximum) in (int, float) and 0 < maximum <= 15, "invalid spacing")
         check(type(minimum) in (int, float) and 0 <= minimum <= 1, "invalid coverage")
-        original_steps = steps
         steps = {i for i in steps if scene["adjacency"][i]["distance_m"] <= maximum}
         metrics = route_metrics(scene, accepted, steps, set(references), limit)
-        actions = {o["pano_id"]: o["action"] for o in observations}
-        positions = {pid: i for i, pid in enumerate(ids)}
-        for gap in metrics["gaps"]:
-            start, end = (positions[pid] for pid in gap["between"])
-            gap.update(gap_review(scene, start, end, actions, original_steps, maximum, set(references)))
         if metrics["route_coverage"] is None or metrics["route_coverage"] < minimum:
             blockers.append("insufficient_coverage")
         qualifying = qualifying_segments(metrics, policy)
@@ -315,6 +260,8 @@ def select(root, package, review):
     disposition = "hold"
     if protected:
         disposition = "protected_history"
+    elif blur_ids:
+        disposition = "excluded_blur"
     elif not blockers:
         disposition = (
             "segment_candidate"
@@ -324,6 +271,7 @@ def select(root, package, review):
     return {
         "schema_version": 1,
         "frozen": frozen,
+        "blur_trigger_ids": blur_ids,
         "stratum": stratum,
         "system_limitation_ids": [pid for pid in ids if labels[pid] == "capture_defect"],
         "historical_use_basis": history_basis,

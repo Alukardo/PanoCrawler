@@ -264,8 +264,8 @@ The caller supplies history from the research registry.
   separately in `quality_review.illumination`.
 - Label every ID in `quality_review.observations`. Keep `clear` and `low_texture`.
   Preserve `capture_defect` as a system limitation. Use `large_blur` for confirmed
-  severe blur with a textual `region` and `reason` in `quality_review.blur_evidence`
-  keyed by ID. Missing evidence or `unreviewed` keeps the decision pending.
+  severe blur. Optional `quality_review.blur_evidence` records region and reason
+  by ID. Other unreviewed observations remain pending.
 - For `selection.purpose: triplet` (default), specify `held_out_ids` and a task-specific `max_cross_track_m`.
   Only consecutive triples with a reserved middle point and two non-reserved
   endpoints count. Geometry candidates are reported separately from eligible
@@ -288,17 +288,18 @@ disconnected retained points. Inspect segments and gaps before deciding on
 targeted recollection. Keep the source package and previous selections intact.
 The output is a candidate list for research review.
 
-### Gap review
+### Whole-scene blur exclusion
 
-Each internal gap reports the original path length, direct distance, skipped
-poses, along-track progress and cross-track offsets. Only confirmed blur
-exclusions on an intact original path are screened for reconnection. The span
-must meet the spacing limit, intermediate projections must advance strictly
-between the endpoints, and offset must stay within 10% of span. Reserved views
-remain isolated. These are exploratory coordinate checks. A
-`geometry_review_required` result still needs overlap, visibility and structural
-correspondence checks. Original segments, coverage and triplet counts stay
-separate from proposed shortcuts.
+The screening unit is one ready sequence. After complete acquisition, any
+`possible_blur_boundary` hit excludes that sequence from new research selections.
+The package manifest, job result and verification output list affected sequence
+IDs and triggering observation IDs under `blur_exclusions`. Collection readiness
+describes successful delivery. Consumers must check these exclusions before use.
+Older packages are screened in memory during verification.
+
+A reviewed `large_blur` label also excludes the entire sequence. The selection
+returns `excluded_blur` with no eligible segments or triplets. Used and frozen
+groups retain `protected_history` priority. Preserve all source images and poses.
 
 ### Lower-field detail loss
 
@@ -311,7 +312,7 @@ affected columns, including across the panorama seam, prompt visual review.
 Check lane paint, wheel edges and paving joints against neighboring views.
 This advisory signal leaves archived reviews and human selection decisions intact.
 
-The optional review signal `detail_loss_screen[pano_id].boundary` estimates
+The whole-scene screening signal `detail_loss_screen[pano_id].boundary` estimates
 where detail disappears. In each 32-pixel column, scan rows 288–432 every
 8 pixels. Record the first row where edge density above (32 rows) reaches
 8% and density below (48 rows) stays at or below 1% on average.
@@ -319,4 +320,4 @@ where detail disappears. In each 32-pixel column, scan rows 288–432 every
 transitions. Adjacent heights may differ by up to 32 pixels, including across
 the seam. `possible_blur_boundary` indicates at least eight coherent columns.
 Inspect the original image for remaining road markings, clipping and camera
-occlusion. Coordinates are coarse review cues. They never change eligibility.
+occlusion. The coordinates are approximate. This conservative filter can discard clear views.

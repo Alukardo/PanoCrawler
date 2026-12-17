@@ -304,23 +304,11 @@ def test_selection_keeps_evidence_and_protects_history(dataset, tmp_path):
     del review["selection"]["max_spacing_m"]
     quality = review["quality_review"]
     quality["observations"]["b"] = "large_blur"
-    assert select(root, package, review)["observations"][1]["action"] == "pending"
-    quality["blur_evidence"] = {"b": {"reason": "severe blur", "region": "lower centre"}}
     result = select(root, package, review)
-    assert result["observations"][1]["action"] == "exclude_from_selection"
-    assert result["metrics"]["segments"] == [["a"], ["c"]]
-    assert result["metrics"]["route_coverage"] == 0
-    gap = result["metrics"]["gaps"][0]
-    assert gap["reasons"] == ["reserved_observation"]
-    route["selection"] = {"purpose": "route"}
-    split = select(root, package, route)
-    gap = split["metrics"]["gaps"][0]
-    assert gap["reconnection"] == "geometry_review_required"
-    assert gap["intermediate_poses"][0]["progress"] == pytest.approx(0.5)
-    assert split["metrics"]["segments"] == [["a"], ["c"]]
-    assert split["eligible_segment_indices"] == []
-    route["selection"]["max_spacing_m"] = 10
-    assert "span_out_of_range" in select(root, package, route)["metrics"]["gaps"][0]["reasons"]
+    assert result["disposition"] == "excluded_blur"
+    assert result["blur_trigger_ids"] == ["b"]
+    assert result["metrics"] is None
+    assert all(p["action"] == "exclude_scene" for p in result["observations"])
     assert result["eligible_triplet_count"] == 0
     quality["observations"]["b"] = "capture_defect"
     assert select(root, package, review)["observations"][1]["action"] == "system_limitation"
@@ -372,3 +360,27 @@ def test_boundary_requires_consistent_height_and_texture():
     pixels[336:, :128] = 100
     pixels[416:, 128:256] = 100
     assert detail_loss(pixels)["boundary"]["coherent_columns"] == 4
+
+
+def test_one_boundary_excludes_the_whole_scene(dataset):
+    pixels = np.full((512, 1024), 100, dtype=np.uint8)
+    pixels[:352, ::2] = 140
+    Image.fromarray(pixels).save(dataset / "pano/b.png")
+    root, pins = pack(dataset, source=fixture_source())
+    package = verify_package(root, RELEASE, pins)
+    assert package["blur_exclusions"] == {"group": ["b"]}
+    assert (
+        json.loads((root / "acquisition-manifest.json").read_text())["blur_exclusions"]
+        == package["blur_exclusions"]
+    )
+    scene = package["scenes"][0]
+    assert scene["status"] == "excluded_blur"
+    review = dict(scene, schema_version=1, historical_use="none_found", selection={"purpose": "route"})
+    review["quality_review"]["observations"] = dict.fromkeys("abc", "clear")
+    result = select(root, package, review)
+    assert result["disposition"] == "excluded_blur"
+    assert result["eligible_segment_indices"] == []
+    assert result["metrics"] is None
+    assert len(result["observations"]) == 3
+    review["frozen"] = True
+    assert select(root, package, review)["disposition"] == "protected_history"
