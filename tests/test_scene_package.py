@@ -4,11 +4,12 @@ import csv
 import json
 import sys
 
+import numpy as np
 import pytest
 from PIL import Image
 
 from panocrawler.tools.scene_package import verify_package
-from panocrawler.tools.scenes import digest, save
+from panocrawler.tools.scenes import detail_loss, digest, save
 from panocrawler.tools.scene_selection import qualifying_segments, route_metrics, select, write_selection
 from run_acquisition import export_package
 
@@ -309,6 +310,17 @@ def test_selection_keeps_evidence_and_protects_history(dataset, tmp_path):
     assert result["observations"][1]["action"] == "exclude_from_selection"
     assert result["metrics"]["segments"] == [["a"], ["c"]]
     assert result["metrics"]["route_coverage"] == 0
+    gap = result["metrics"]["gaps"][0]
+    assert gap["reasons"] == ["reserved_observation"]
+    route["selection"] = {"purpose": "route"}
+    split = select(root, package, route)
+    gap = split["metrics"]["gaps"][0]
+    assert gap["reconnection"] == "geometry_review_required"
+    assert gap["intermediate_poses"][0]["progress"] == pytest.approx(0.5)
+    assert split["metrics"]["segments"] == [["a"], ["c"]]
+    assert split["eligible_segment_indices"] == []
+    route["selection"]["max_spacing_m"] = 10
+    assert "span_out_of_range" in select(root, package, route)["metrics"]["gaps"][0]["reasons"]
     assert result["eligible_triplet_count"] == 0
     quality["observations"]["b"] = "capture_defect"
     assert select(root, package, review)["observations"][1]["action"] == "system_limitation"
@@ -324,3 +336,15 @@ def test_selection_keeps_evidence_and_protects_history(dataset, tmp_path):
     with pytest.raises(ValueError, match="outside"):
         write_selection(root, package, source, root / "selection.json")
     assert verify_package(root, RELEASE, pins) == package
+
+
+def test_detail_loss_requires_a_broad_transition_and_handles_the_seam():
+    pixels = np.full((512, 1024), 100.0)
+    assert not detail_loss(pixels)["possible_detail_loss"]
+    pixels[:, ::2] = 112
+    pixels[352:, :128] = 100
+    pixels[352:, -128:] = 100
+    assert detail_loss(pixels)["longest_run"] == 8
+    assert detail_loss(pixels)["possible_detail_loss"]
+    pixels[352:, 90:94] = 180
+    assert not detail_loss(pixels)["possible_detail_loss"]

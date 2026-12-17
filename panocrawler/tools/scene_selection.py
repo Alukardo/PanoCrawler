@@ -50,6 +50,55 @@ def verified_steps(root, scene):
     return steps
 
 
+def gap_review(scene, start, end, actions, verified, maximum, references):
+    """Assess a shortcut without adding an edge to the observed route."""
+    points = scene["observations"]
+    left, right = points[start], points[end]
+    a, b = left["coordinates"], right["coordinates"]
+    span = distance(a, b)
+    skipped = points[start + 1 : end]
+    reasons = []
+    if not skipped:
+        reasons.append("original_edge_unavailable")
+    if any(actions[p["pano_id"]] != "exclude_from_selection" for p in skipped):
+        reasons.append("not_confirmed_blur")
+    if any(i not in verified for i in range(start, end)):
+        reasons.append("unverified_original_path")
+    if any(p["pano_id"] in references for p in points[start : end + 1]):
+        reasons.append("reserved_observation")
+    if not 0 < span <= maximum:
+        reasons.append("span_out_of_range")
+    previous = 0
+    trajectory = []
+    for point in skipped:
+        progress = offset = None
+        if span:
+            length = distance(a, point["coordinates"])
+            remaining = distance(point["coordinates"], b)
+            progress = (length**2 + span**2 - remaining**2) / (2 * span**2)
+            offset = math.sqrt(max(0, length**2 - (span * progress) ** 2))
+            if not previous < progress < 1:
+                reasons.append("nonmonotonic_path")
+            if offset > span * 0.1:
+                reasons.append("off_axis_path")
+            previous = progress
+        trajectory.append(
+            {
+                "pano_id": point["pano_id"],
+                "coordinates": point["coordinates"],
+                "pose": point["pose"],
+                "progress": progress,
+                "cross_track_m": offset,
+            }
+        )
+    return {
+        "direct_distance_m": span,
+        "intermediate_poses": trajectory,
+        "reconnection": "keep_split" if reasons else "geometry_review_required",
+        "reasons": sorted(set(reasons)),
+    }
+
+
 def route_metrics(scene, accepted, steps, references, max_offset):
     ids = scene["ordered_observation_ids"]
     points = scene["observations"]
@@ -233,6 +282,7 @@ def select(root, package, review):
                 "pano_id": pid,
                 "image_sha256": p["image_sha256"],
                 "label": label,
+                "detail_loss_screen": scene["detail_loss_screen"][pid],
                 "action": action,
                 "blur_evidence": detail,
             }
@@ -245,8 +295,14 @@ def select(root, package, review):
         minimum = policy.get("min_route_coverage", 0)
         check(type(maximum) in (int, float) and 0 < maximum <= 15, "invalid spacing")
         check(type(minimum) in (int, float) and 0 <= minimum <= 1, "invalid coverage")
+        original_steps = steps
         steps = {i for i in steps if scene["adjacency"][i]["distance_m"] <= maximum}
         metrics = route_metrics(scene, accepted, steps, set(references), limit)
+        actions = {o["pano_id"]: o["action"] for o in observations}
+        positions = {pid: i for i, pid in enumerate(ids)}
+        for gap in metrics["gaps"]:
+            start, end = (positions[pid] for pid in gap["between"])
+            gap.update(gap_review(scene, start, end, actions, original_steps, maximum, set(references)))
         if metrics["route_coverage"] is None or metrics["route_coverage"] < minimum:
             blockers.append("insufficient_coverage")
         qualifying = qualifying_segments(metrics, policy)

@@ -287,3 +287,26 @@ divided by original route length. Gaps measure original route distance between
 disconnected retained points. Inspect segments and gaps before deciding on
 targeted recollection. Keep the source package and previous selections intact.
 The output is a candidate list for research review.
+
+### Gap review
+
+Each internal gap reports the original path length, direct distance, skipped
+poses, along-track progress and cross-track offsets. Only confirmed blur
+exclusions on an intact original path are screened for reconnection. The span
+must meet the spacing limit, intermediate projections must advance strictly
+between the endpoints, and offset must stay within 10% of span. Reserved views
+remain isolated. These are exploratory coordinate checks. A
+`geometry_review_required` result still needs overlap, visibility and structural
+correspondence checks. Original segments, coverage and triplet counts stay
+separate from proposed shortcuts.
+
+### Lower-field detail loss
+
+Offline verification returns a separate `detail_loss_screen` per view. For a
+1024 × 512 panorama, use 32-pixel tiles in rows 224–479. In each direction
+measure the fraction of neighboring grayscale pixels differing by more than
+two levels. The larger fraction must drop from at least 8% to at most 1%
+two tile rows below and remain low for one more tile row. Eight consecutive
+affected columns, including across the panorama seam, prompt visual review.
+Check lane paint, wheel edges and paving joints against neighboring views.
+This advisory signal leaves archived reviews and human selection decisions intact.

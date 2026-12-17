@@ -125,7 +125,11 @@ def build_reviews(root, manifest, trusted, *, writing=False):
             cache,
             source,
             version,
+            screen=not writing,
         )
+        # Runtime hints are separate from the archived v1/v2 review contract.
+        if not writing:
+            hints = {p["pano_id"]: p["quality"].pop("detail_loss") for p in report["observations"]}
         report["evidence_sha256"] = {
             p.relative_to(root).as_posix(): digest(p)
             for p in (
@@ -143,6 +147,8 @@ def build_reviews(root, manifest, trusted, *, writing=False):
             save(target, report)
         elif manifest.get("scene_schema_version") or target.exists():
             check(read(target) == json.loads(json.dumps(report)), "scene review mismatch")
+        if not writing:
+            report["detail_loss_screen"] = hints
         expected = trusted.get(sid, {}).get("sha256")
         source_hash = report["evidence_sha256"].get(f"scenes/{sid}/source.json")
         report["capture_status"] = capture_status(report, source_hash, expected)
