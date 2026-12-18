@@ -4,11 +4,13 @@ import csv
 import json
 import sys
 
+import numpy as np
 import pytest
 from PIL import Image
 
 from panocrawler.tools.scene_package import verify_package
-from panocrawler.tools.scenes import digest, save
+from panocrawler.tools.scenes import detail_loss, digest, save
+from panocrawler.tools.scene_selection import qualifying_segments, route_metrics, select, write_selection
 from run_acquisition import export_package
 
 RELEASE = "a" * 64
@@ -236,3 +238,149 @@ def test_external_pin_cli(dataset, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [*args, str(root / "acquisition-manifest.json")])
     with pytest.raises(ValueError, match="external"):
         main()
+
+
+def test_gap_breaks_route_without_renumbering():
+    scene = {
+        "ordered_observation_ids": list("abcdefg"),
+        "observations": [{"coordinates": (0, i * 0.00005)} for i in range(7)],
+        "adjacency": [{"distance_m": 5.56} for _ in range(6)],
+    }
+    stats = route_metrics(scene, set("abcefg"), set(range(6)), set("bf"), 0.1)
+    assert stats["segments"] == [list("abc"), list("efg")]
+    assert stats["longest_segment_count"] == 3
+    assert qualifying_segments(stats, {"min_triplets": 2}) == []
+    assert qualifying_segments(stats, {"min_contiguous_points": 4}) == []
+    assert qualifying_segments(stats, {"min_segment_length_m": 12}) == []
+    assert qualifying_segments(stats, {"min_segment_length_m": 11}) == [0, 1]
+    assert stats["max_gap_m"] == pytest.approx(11.12)
+    assert stats["route_coverage"] == pytest.approx(4 / 6)
+    assert [t["reference"] for t in stats["geometric_triplets"]] == ["b", "f"]
+    assert not route_metrics(scene, set("abc"), {0}, {"b"}, 0.1)["geometric_triplets"]
+    assert not route_metrics(scene, set("abc"), {0, 1}, {"b", "c"}, 0.1)["geometric_triplets"]
+
+
+def test_selection_keeps_evidence_and_protects_history(dataset, tmp_path):
+    metadata = dataset / "provider-metadata.json"
+    cache = json.loads(metadata.read_text())
+    for pid in cache:
+        cache[pid]["metadata"]["links"] = [{"panoId": other} for other in cache if other != pid]
+    save(metadata, cache)
+    root, pins = pack(dataset, source=fixture_source())
+    package = verify_package(root, RELEASE, pins)
+    review = dict(
+        schema_version=1,
+        sequence_id="group",
+        expected_release=RELEASE,
+        package_sha256=package["package_sha256"],
+        ordered_observation_ids=list("abc"),
+        historical_use="none_found",
+        historical_review_basis="fixture",
+        spatial_review=dict(
+            status="confirmed_nearby", changes="consistent", reviewer="test", basis="fixture"
+        ),
+        quality_review=dict(
+            reviewer="test",
+            basis="fixture",
+            illumination="consistent",
+            observations=dict.fromkeys("abc", "low_texture"),
+        ),
+        selection=dict(held_out_ids=["b"], max_cross_track_m=0.1),
+    )
+    assert select(root, package, review)["eligible_triplet_count"] == 1
+    assert select(root, verify_package(root, RELEASE), review)["eligible_triplet_count"] == 0
+    route = dict(review, selection={"purpose": "route", "min_contiguous_points": 3})
+    result = select(root, package, route)
+    assert result["eligible_segment_indices"] == [0]
+    assert result["eligible_triplet_count"] == 0
+    assert result["disposition"] == "scene_candidate"
+    route["selection"]["min_contiguous_points"] = 4
+    assert select(root, package, route)["disposition"] == "hold"
+    route["selection"]["held_out_ids"] = ["b"]
+    with pytest.raises(ValueError, match="held-out"):
+        select(root, package, route)
+    review["selection"]["max_spacing_m"] = 4
+    assert select(root, package, review)["metrics"]["longest_segment_count"] == 1
+    del review["selection"]["max_spacing_m"]
+    quality = review["quality_review"]
+    quality["observations"]["b"] = "large_blur"
+    result = select(root, package, review)
+    assert result["disposition"] == "excluded_blur"
+    assert result["blur_trigger_ids"] == ["b"]
+    assert result["metrics"] is None
+    assert all(p["action"] == "exclude_scene" for p in result["observations"])
+    assert result["eligible_triplet_count"] == 0
+    quality["observations"]["b"] = "capture_defect"
+    assert select(root, package, review)["observations"][1]["action"] == "system_limitation"
+    review["frozen"] = True
+    assert select(root, package, review)["disposition"] == "protected_history"
+    review.update(frozen=False, historical_use="used")
+    source = tmp_path / "review.json"
+    output = tmp_path / "selection-0001.json"
+    save(source, review)
+    assert write_selection(root, package, source, output)["metrics"] is None
+    with pytest.raises(FileExistsError):
+        write_selection(root, package, source, output)
+    with pytest.raises(ValueError, match="outside"):
+        write_selection(root, package, source, root / "selection.json")
+    assert verify_package(root, RELEASE, pins) == package
+
+
+def test_detail_loss_requires_a_broad_transition_and_handles_the_seam():
+    pixels = np.full((512, 1024), 100.0)
+    assert not detail_loss(pixels)["possible_detail_loss"]
+    pixels[:, ::2] = 112
+    pixels[352:, :128] = 100
+    pixels[352:, -128:] = 100
+    assert detail_loss(pixels)["longest_run"] == 8
+    assert detail_loss(pixels)["possible_detail_loss"]
+    pixels[352:, 90:94] = 180
+    assert not detail_loss(pixels)["possible_detail_loss"]
+
+
+def test_boundary_localizes_late_loss_across_seam():
+    pixels = np.full((512, 1024), 100.0)
+    pixels[:, ::2] = 112
+    pixels[432:, :128] = 100
+    pixels[432:, -128:] = 100
+    report = detail_loss(pixels)
+    assert not report["possible_detail_loss"]
+    boundary = report["boundary"]
+    assert boundary["possible_blur_boundary"]
+    assert boundary["coherent_columns"] == 8
+    assert boundary["onset_y_by_column"] == [432] * 4 + [None] * 24 + [432] * 4
+    pixels[432:, 90:94] = 180
+    assert not detail_loss(pixels)["boundary"]["possible_blur_boundary"]
+
+
+def test_boundary_requires_consistent_height_and_texture():
+    pixels = np.full((512, 1024), 100.0)
+    assert not detail_loss(pixels)["boundary"]["possible_blur_boundary"]
+    pixels[:, ::2] = 112
+    pixels[336:, :128] = 100
+    pixels[416:, 128:256] = 100
+    assert detail_loss(pixels)["boundary"]["coherent_columns"] == 4
+
+
+def test_one_boundary_excludes_the_whole_scene(dataset):
+    pixels = np.full((512, 1024), 100, dtype=np.uint8)
+    pixels[:352, ::2] = 140
+    Image.fromarray(pixels).save(dataset / "pano/b.png")
+    root, pins = pack(dataset, source=fixture_source())
+    package = verify_package(root, RELEASE, pins)
+    assert package["blur_exclusions"] == {"group": ["b"]}
+    assert (
+        json.loads((root / "acquisition-manifest.json").read_text())["blur_exclusions"]
+        == package["blur_exclusions"]
+    )
+    scene = package["scenes"][0]
+    assert scene["status"] == "excluded_blur"
+    review = dict(scene, schema_version=1, historical_use="none_found", selection={"purpose": "route"})
+    review["quality_review"]["observations"] = dict.fromkeys("abc", "clear")
+    result = select(root, package, review)
+    assert result["disposition"] == "excluded_blur"
+    assert result["eligible_segment_indices"] == []
+    assert result["metrics"] is None
+    assert len(result["observations"]) == 3
+    review["frozen"] = True
+    assert select(root, package, review)["disposition"] == "protected_history"

@@ -125,7 +125,10 @@ def build_reviews(root, manifest, trusted, *, writing=False):
             cache,
             source,
             version,
+            screen=True,
         )
+        # Runtime hints are separate from the archived v1/v2 review contract.
+        hints = {p["pano_id"]: p["quality"].pop("detail_loss") for p in report["observations"]}
         report["evidence_sha256"] = {
             p.relative_to(root).as_posix(): digest(p)
             for p in (
@@ -143,6 +146,11 @@ def build_reviews(root, manifest, trusted, *, writing=False):
             save(target, report)
         elif manifest.get("scene_schema_version") or target.exists():
             check(read(target) == json.loads(json.dumps(report)), "scene review mismatch")
+        report["detail_loss_screen"] = hints
+        report["blur_boundary_ids"] = [
+            pid for pid, hint in hints.items() if hint["boundary"]["possible_blur_boundary"]
+        ]
+        report["status"] = "excluded_blur" if report["blur_boundary_ids"] else "review_required"
         expected = trusted.get(sid, {}).get("sha256")
         source_hash = report["evidence_sha256"].get(f"scenes/{sid}/source.json")
         report["capture_status"] = capture_status(report, source_hash, expected)
@@ -158,6 +166,10 @@ def build_reviews(root, manifest, trusted, *, writing=False):
         results.append(report)
     check(set(root.rglob("capture-session.json")) == sessions, "unbound session")
     return results
+
+
+def blur_exclusions(reports):
+    return {r["sequence_id"]: r["blur_boundary_ids"] for r in reports if r["blur_boundary_ids"]}
 
 
 def verify_package(root, expected_release, trusted=None):
@@ -207,6 +219,9 @@ def verify_package(root, expected_release, trusted=None):
         item = indexed[image["path"]]
         check(item["sha256"] == image["sha256"] and item["bytes"] == image["bytes"], "image mismatch")
     reports = build_reviews(root, manifest, trusted or {})
+    exclusions = blur_exclusions(reports)
+    if "blur_exclusions" in manifest:
+        check(manifest["blur_exclusions"] == exclusions, "scene blur decision mismatch")
     identity = digest(path)
     for report in reports:
         report.update(
@@ -219,6 +234,7 @@ def verify_package(root, expected_release, trusted=None):
         package_sha256=identity,
         members=len(indexed),
         scenes=reports,
+        blur_exclusions=exclusions,
         expected_release=expected_release,
     )
 

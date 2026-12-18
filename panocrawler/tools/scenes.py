@@ -121,7 +121,70 @@ def capture_record(source, sequence, rows):
     )
 
 
-def image_metrics(path, version):
+def loss_boundary(pixels):
+    """Locate sustained detail loss in 32-pixel columns, sampling every 8 rows."""
+    # Keep isolated markings visible: a sharp stripe in either direction
+    # contributes to the edge count, even on an otherwise smooth surface.
+    bands = pixels[224:480].astype(np.float32).reshape(256, 32, 32)
+    dx = (np.abs(np.diff(bands, axis=2)) > 2).mean(axis=2)
+    dy = (np.abs(np.diff(bands, axis=0)) > 2).mean(axis=2)
+
+    # Only count vertical differences entirely inside each comparison window.
+    def density(start, stop):
+        return np.maximum(dx[start:stop].mean(axis=0), dy[start : stop - 1].mean(axis=0))
+
+    boundary = np.full(32, -1, dtype=int)
+    for row in range(64, 209, 8):
+        above = density(row - 32, row)
+        below = density(row, row + 48)
+        onset = (above >= 0.08) & (below <= 0.01) & (boundary < 0)
+        boundary[onset] = row + 224
+
+    # A coherent front can wrap at the panorama seam.
+    previous = -1
+    longest = run = 0
+    for y in boundary.tolist() * 2:
+        if y < 0:
+            run = 0
+        elif previous >= 0 and abs(y - previous) <= 32:
+            run = min(run + 1, 32)
+        else:
+            run = 1
+        longest = max(longest, run)
+        previous = y
+    return {
+        "onset_y_by_column": [None if y < 0 else y for y in boundary.tolist()],
+        "coherent_columns": longest,
+        "possible_blur_boundary": longest >= 8,
+    }
+
+
+def detail_loss(pixels):
+    """Screen 1024x512 panoramas for broad lower-field loss of fine edges."""
+    # Compare vertical bands above the nadir. Count sharp transitions in both
+    # directions so lane markings and pavement joints can interrupt a flat run.
+    tiles = pixels[224:480].reshape(8, 32, 32, 32).transpose(0, 2, 1, 3)
+    texture = np.maximum(
+        (np.abs(np.diff(tiles, axis=2)) > 2).mean(axis=(2, 3)),
+        (np.abs(np.diff(tiles, axis=3)) > 2).mean(axis=(2, 3)),
+    )
+    smooth = texture <= 0.01
+    transitions = smooth[2:-1] & smooth[3:] & (texture[:-3] >= 0.08)
+    # Neighboring columns may lose detail at different heights on a curved road.
+    mask = transitions.any(axis=0)
+    longest = run = 0
+    for active in np.tile(mask, 2):
+        run = run + 1 if active else 0
+        longest = max(longest, run)
+    return {
+        "transition_columns": int(mask.sum()),
+        "longest_run": min(longest, 32),
+        "possible_detail_loss": longest >= 8,
+        "boundary": loss_boundary(pixels),
+    }
+
+
+def image_metrics(path, version, *, screen=False):
     with Image.open(path) as image:
         check(image.format == "PNG" and image.size == (1024, 512), "invalid panorama")
         image.verify()
@@ -134,14 +197,18 @@ def image_metrics(path, version):
     if version >= 2:
         vertical = np.diff(tiles, n=2, axis=2).std(axis=(2, 3))
         soft = soft[2:] & (vertical[2:] < 4)
-    return dict(
+    metrics = dict(
         mean_luma=round(float(pixels.mean()), 2),
         low_texture_tiles=int((contrast < 8).sum()),
         soft_detail_tiles=int(soft.sum()),
     )
 
+    if screen:
+        metrics["detail_loss"] = detail_loss(pixels)
+    return metrics
 
-def review(root, sequence, rows, edges, images, cache, source, version):
+
+def review(root, sequence, rows, edges, images, cache, source, version, *, screen=False):
     ids = [r["pano_id"] for r in rows]
     check(len(ids) >= 3 and len(set(ids)) == len(ids), "invalid membership")
     coords = [(float(r["lat"]), float(r["lon"])) for r in rows]
@@ -174,7 +241,7 @@ def review(root, sequence, rows, edges, images, cache, source, version):
             and image["capture_date"] == row["date"],
             "image order or identity conflict",
         )
-        metrics = image_metrics(root / image["path"], version)
+        metrics = image_metrics(root / image["path"], version, screen=screen)
         check(
             (image["quality"]["width"], image["quality"]["height"]) == (1024, 512), "dimension mismatch"
         )

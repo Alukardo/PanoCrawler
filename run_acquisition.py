@@ -22,6 +22,7 @@ from dotenv import dotenv_values
 from PIL import Image
 
 from panocrawler.tools.scene_package import (
+    blur_exclusions,
     build_reviews,
     load_capture_pins,
     project_provider,
@@ -135,7 +136,10 @@ def export_package(source: Path, job: Path, request: dict, binding: dict, *, sou
               'research_reference_status': 'awaiting_task_specific_review',
               'created_at': datetime.now(timezone.utc).isoformat(),
               'files': []}
-    build_reviews(data, result, sources or {}, writing=True)
+    reviews = build_reviews(data, result, sources or {}, writing=True)
+    result['blur_exclusions'] = blur_exclusions(reviews)
+    if len(result['blur_exclusions']) == len(ready):
+        result['research_reference_status'] = 'excluded_blur'
     result['files'] = [{'path': p.relative_to(data).as_posix(), 'sha256': digest(p),
                         'bytes': p.stat().st_size} for p in sorted(data.rglob('*')) if p.is_file()]
     write_json(data / 'acquisition-manifest.json', result)
@@ -228,6 +232,7 @@ def run_request(root: Path, service: dict, request: dict, binding: dict) -> dict
         try:
             package = export_package(data, job, request, binding, sources=service.get('capture_sources'))
             report.update(status='collection_ready', image_count=package['image_count'],
+                          blur_exclusions=package['blur_exclusions'],
                           edge_count=package['edge_count'], archive_sha256=package['archive_sha256'],
                           archive_bytes=package['archive_bytes'])
         except (ValueError, OSError, KeyError, TypeError) as error:
@@ -245,9 +250,14 @@ def main() -> None:
     trust.add_argument('--capture-pins', type=Path, help='Independent source hashes for --verify-package')
     parser.add_argument('--verify-package', type=Path)
     parser.add_argument('--expected-release')
+    parser.add_argument('--scene-review', type=Path)
+    parser.add_argument('--selection-output', type=Path)
     parser.add_argument('--verify', action='store_true')
     parser.add_argument('--request', type=Path)
     args = parser.parse_args()
+    if args.scene_review or args.selection_output:
+        if not (args.verify_package and args.scene_review and args.selection_output):
+            parser.error('selection requires --verify-package, --scene-review and --selection-output')
     if args.verify_package:
         if not args.expected_release or args.request or args.verify:
             parser.error('--verify-package requires --expected-release and no collection action')
@@ -255,7 +265,12 @@ def main() -> None:
         sources = None
         if pin_file:
             sources = load_capture_pins(pin_file, args.verify_package, service_config=bool(args.service_config))
-        print(json.dumps(verify_package(args.verify_package, args.expected_release, sources)))
+        result = verify_package(args.verify_package, args.expected_release, sources)
+        if args.scene_review:
+            from panocrawler.tools.scene_selection import write_selection
+
+            result = write_selection(args.verify_package, result, args.scene_review, args.selection_output)
+        print(json.dumps(result))
         return
     if not args.service_config:
         parser.error('--service-config required')

@@ -5,6 +5,32 @@ panoramas, stitch equirectangular images, and persist their metadata. The main
 code path is expressed as numbered pipelines so execution order and failure
 location are visible in both code and logs.
 
+## Scene-based acquisition and data management
+
+PanoCrawler supplies ordered, traceable panorama observations for viewpoint
+transition research. A scene groups nearby views from one capture session.
+Use location, capture time and precision, adjacency, and spacing to identify
+candidates. Preserve the original images, order, coordinates, camera poses and
+source evidence. Keep inferred continuity distinct from a verified session.
+
+The current roadmap ends at **v1.3.0**. Extend manifests, quality records and
+selection rules around the existing download pipeline and image store.
+
+| Version | Scope | Acceptance criteria |
+| --- | --- | --- |
+| v1.0.0 | Standard acquisition | A tagged source revision builds a verifiable deployment package. |
+| v1.1.0 | Scene management | An ordered manifest binds each observation to its source. Missing and conflicting capture evidence remain visible. |
+| v1.2.0 | Quality and selection | Verify image integrity and screen each observation for broad blur. One blur boundary excludes the whole scene from new selections. Check lighting, view count and spacing for the intended use. |
+| v1.3.0 | Scene access | Rebuild a searchable index from manifests and reviews. Filter eligible scenes, deduplicate results and read selected views in source order. |
+
+For v1.3.0, importing the same manifest twice must produce one indexed entry.
+Preserve distinct source records and review revisions when images are shared.
+An eligible-scene query must honor exclusions, pending reviews and protected
+history. Resolve requested images by reference, verify their hashes on read,
+and report missing or changed files. Rebuilding the index from the same inputs
+must reproduce the same results without duplicating the image collection.
+Further extensions follow concrete research needs.
+
 ## Migrating to 1.0.0
 
 Use `python -m panocrawler` in place of `main.py`. Move core settings from
@@ -12,6 +38,9 @@ Use `python -m panocrawler` in place of `main.py`. Move core settings from
 Use `train-pairs`, `audit`, `quality` and `visualize` for the former standalone
 tools. Check `PANOCRAWLER_IMAGES_ROOT` before processing existing data.
 Training pairs require ready sequences in the sequence manifest.
+The training exporter screens all available members before pairing. When
+using a filtered input, keep the complete info.csv beside the sequence
+manifest so omitted views participate in whole-scene blur screening.
 
 ## Release deployment
 
@@ -239,3 +268,85 @@ screen for replay. A mean luma spread above 30 triggers
 lighting review. These are triage settings. Confirm scene boundaries, shadows,
 texture and equipment defects visually. The receiving project manages historical
 use, reference eligibility and experiment decisions.
+
+## Offline scene selection (1.2 development)
+
+After whole-scene acquisition, run the verifier with a separately reviewed
+JSON file and a fresh revision path outside the package. Use a trusted release
+digest and the optional external capture pins described above.
+
+```sh
+python -B run_acquisition.py --verify-package "$PACKAGE" --expected-release "$RELEASE_SHA256" \
+  --capture-pins "$PINS" --scene-review "$REVIEW" --selection-output selection-0001.json
+```
+
+Start from the matching scene in the verification output. Set the independent
+review schema to `schema_version: 1`. Keep the exact `sequence_id`, `package_sha256`,
+`expected_release` and `ordered_observation_ids`. Supply `historical_use`
+(`used`, `frozen`, `unknown`, or `none_found`) and `historical_review_basis`.
+Used or frozen inputs, including `frozen: true`, are protected as a group.
+The caller supplies history from the research registry.
+
+- Record `reviewer` and `basis` in both review sections. After checking place,
+  season and construction, set `spatial_review.status` to `confirmed_nearby` and
+  `spatial_review.changes` to `consistent` only when supported. Review lighting
+  separately in `quality_review.illumination`.
+- Label every ID in `quality_review.observations`. Keep `clear` and `low_texture`.
+  Preserve `capture_defect` as a system limitation. Use `large_blur` for confirmed
+  severe blur. Optional `quality_review.blur_evidence` records region and reason
+  by ID. Other unreviewed observations remain pending.
+- For `selection.purpose: triplet` (default), specify `held_out_ids` and a task-specific `max_cross_track_m`.
+  Only consecutive triples with a reserved middle point and two non-reserved
+  endpoints count. Geometry candidates are reported separately from eligible
+  counts. Each qualifying segment must meet `min_triplets` (default 1).
+- For continuous playback use `selection.purpose: route` on a route with no
+  reserved references. Omit the triplet settings. For a requested sequence of
+  eight consecutive transitions, set `min_contiguous_points` to 9.
+- Both purposes support `stratum` (`standard` or `difficult`), `max_spacing_m`
+  (default 15), and `min_route_coverage` (default 0 across the original route).
+  Set `min_contiguous_points` (default 3) and `min_segment_length_m` (default 0)
+  from the task. Each segment must independently meet both bounds.
+  `eligible_segment_indices` uses zero-based positions in `metrics.segments`
+  and `metrics.segment_metrics`. Only eligible segments contribute to the
+  eligible triplet count. Defaults describe structural feasibility.
+
+Each retained edge must be an original reciprocal neighbor pair with consistent
+distance. Missing points break the chain. Coverage is retained edge length
+divided by original route length. Gaps measure original route distance between
+disconnected retained points. Inspect segments and gaps before deciding on
+targeted recollection. Keep the source package and previous selections intact.
+The output is a candidate list for research review.
+
+### Whole-scene blur exclusion
+
+The screening unit is one ready sequence. After complete acquisition, any
+`possible_blur_boundary` hit excludes that sequence from new research selections.
+The package manifest, job result and verification output list affected sequence
+IDs and triggering observation IDs under `blur_exclusions`. Collection readiness
+describes successful delivery. Consumers must check these exclusions before use.
+Older packages are screened in memory during verification.
+
+A reviewed `large_blur` label also excludes the entire sequence. The selection
+returns `excluded_blur` with no eligible segments or triplets. Used and frozen
+groups retain `protected_history` priority. Preserve all source images and poses.
+
+### Lower-field detail loss
+
+Offline verification returns a separate `detail_loss_screen` per view. For a
+1024 × 512 panorama, use 32-pixel tiles in rows 224–479. In each direction
+measure the fraction of neighboring grayscale pixels differing by more than
+two levels. The larger fraction must drop from at least 8% to at most 1%
+two tile rows below and remain low for one more tile row. Eight consecutive
+affected columns, including across the panorama seam, prompt visual review.
+Check lane paint, wheel edges and paving joints against neighboring views.
+This advisory signal leaves archived reviews and human selection decisions intact.
+
+The whole-scene screening signal `detail_loss_screen[pano_id].boundary` estimates
+where detail disappears. In each 32-pixel column, scan rows 288–432 every
+8 pixels. Record the first row where edge density above (32 rows) reaches
+8% and density below (48 rows) stays at or below 1% on average.
+`onset_y_by_column` uses zero-based pixels from the top and null for missing
+transitions. Adjacent heights may differ by up to 32 pixels, including across
+the seam. `possible_blur_boundary` indicates at least eight coherent columns.
+Inspect the original image for remaining road markings, clipping and camera
+occlusion. The coordinates are approximate. This conservative filter can discard clear views.
