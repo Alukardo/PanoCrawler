@@ -5,6 +5,32 @@ panoramas, stitch equirectangular images, and persist their metadata. The main
 code path is expressed as numbered pipelines so execution order and failure
 location are visible in both code and logs.
 
+## Scene-based acquisition and data management
+
+PanoCrawler supplies ordered, traceable panorama observations for viewpoint
+transition research. A scene groups nearby views from one capture session.
+Use location, capture time and precision, adjacency, and spacing to identify
+candidates. Preserve the original images, order, coordinates, camera poses and
+source evidence. Keep inferred continuity distinct from a verified session.
+
+The current roadmap ends at **v1.3.0**. Extend manifests, quality records and
+selection rules around the existing download pipeline and image store.
+
+| Version | Scope | Acceptance criteria |
+| --- | --- | --- |
+| v1.0.0 | Standard acquisition | A tagged source revision builds a verifiable deployment package. |
+| v1.1.0 | Scene management | An ordered manifest binds each observation to its source. Missing and conflicting capture evidence remain visible. |
+| v1.2.0 | Quality and selection | Verify image integrity and screen each observation for broad blur. One blur boundary excludes the whole scene from new selections. Check lighting, view count and spacing for the intended use. |
+| v1.3.0 | Scene access | Rebuild a searchable index from manifests and reviews. Filter eligible scenes, deduplicate results and read selected views in source order. |
+
+For v1.3.0, importing the same manifest twice must produce one indexed entry.
+Preserve distinct source records and review revisions when images are shared.
+An eligible-scene query must honor exclusions, pending reviews and protected
+history. Resolve requested images by reference, verify their hashes on read,
+and report missing or changed files. Rebuilding the index from the same inputs
+must reproduce the same results without duplicating the image collection.
+Further extensions follow concrete research needs.
+
 ## Migrating to 1.0.0
 
 Use `python -m panocrawler` in place of `main.py`. Move core settings from
