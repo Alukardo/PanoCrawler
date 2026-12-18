@@ -6,20 +6,26 @@ import argparse
 import json
 import logging
 import random
+import sys
 import time
 from pathlib import Path
 from typing import Any, Sequence
 
 import yaml
 
-from panorama.config import PROJECT_ROOT, resolve_project_path
-from panorama.quota import GoogleAPIQuotaExceededError
-
-from panocrawler.application import PanoCrawlerApplication, create_application, load_config, resolve_dataset_path
+from panocrawler.application import (
+    PanoCrawlerApplication,
+    create_application,
+    load_config,
+    resolve_dataset_path,
+)
 from panocrawler.core.coverage import CoverageCell, CoverageRegion, CoverageTracker
 from panocrawler.core.models import DownloadStatus
 from panocrawler.pipeline.contexts import SequenceContext
 from panocrawler.pipeline.sequence import SequenceCrawlRunner
+from panorama.config import PROJECT_ROOT, resolve_project_path
+from panorama.quota import GoogleAPIQuotaExceededError
+
 log = logging.getLogger(__name__)
 
 
@@ -27,6 +33,26 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m panocrawler", description="Google Street View panorama crawler")
     parser.add_argument("--config", type=Path, help="Core YAML configuration (default: config/core.yaml)")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    catalog = subparsers.add_parser("scenes", help="Build, query or read the offline scene catalog")
+    actions = catalog.add_subparsers(dest="action", required=True)
+    build = actions.add_parser("build")
+    build.add_argument("inventory", type=Path)
+    search = actions.add_parser("query")
+    search.add_argument("--status", default="eligible", choices=[
+        "eligible", "review_required", "legacy_review_required", "protected_history", "excluded_blur", "all"
+    ])
+    search.add_argument("--stratum", choices=["standard", "difficult"])
+    search.add_argument("--min-points", type=int, default=0)
+    search.add_argument("--max-spacing", type=float)
+    view = actions.add_parser("read", help="Stream one verified PNG to standard output")
+    view.add_argument("scene_id")
+    view.add_argument("pano_id")
+    view.add_argument("--segment", type=int, required=True)
+    for action in (search, view):
+        action.add_argument("--purpose", choices=["route", "triplet"], required=action is view)
+    for action in (build, search, view):
+        action.add_argument("--index", type=Path, required=True)
 
     download = subparsers.add_parser("download", help="Download ordinary panoramas")
     source = download.add_mutually_exclusive_group()
@@ -265,6 +291,30 @@ def _format_location(location: tuple[float, float]) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     arguments = _parser().parse_args(argv)
+    if arguments.command == "scenes":
+        from panocrawler.tools import scene_index
+
+        try:
+            if arguments.action == "build":
+                result = scene_index.rebuild(arguments.inventory, arguments.index)
+            elif arguments.action == "query":
+                result = scene_index.query(
+                    arguments.index, status=arguments.status, purpose=arguments.purpose,
+                    stratum=arguments.stratum, min_points=arguments.min_points,
+                    max_spacing=arguments.max_spacing,
+                )
+            else:
+                views = scene_index.read_views(
+                    arguments.index, arguments.scene_id, arguments.purpose, arguments.segment,
+                    [arguments.pano_id],
+                )
+                sys.stdout.buffer.write(views[0][1])
+                return 0
+            print(json.dumps(result))
+            return 0
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            log.error("Scene catalog: %s", error)
+            return 2
     if arguments.command in {"download", "sequence"}:
         app = create_application(arguments.config)
         return _download_command(app, arguments) if arguments.command == "download" else _sequence_command(app, arguments)

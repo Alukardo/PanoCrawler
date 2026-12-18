@@ -44,7 +44,7 @@ manifest so omitted views participate in whole-scene blur screening.
 
 ## Release deployment
 
-Build a clean release with `python build_release.py v1.0.0 /path/to/output`.
+Build a clean release with `python build_release.py v1.3.0 /path/to/output`.
 The output directory must be new. The builder exports the specified Git commit
 and records each file's size and SHA-256. Install requirements in the target
 environment. Keep service configuration, credentials and job data outside
@@ -269,7 +269,7 @@ lighting review. These are triage settings. Confirm scene boundaries, shadows,
 texture and equipment defects visually. The receiving project manages historical
 use, reference eligibility and experiment decisions.
 
-## Offline scene selection (1.2 development)
+## Offline scene selection (1.2)
 
 After whole-scene acquisition, run the verifier with a separately reviewed
 JSON file and a fresh revision path outside the package. Use a trusted release
@@ -350,3 +350,54 @@ transitions. Adjacent heights may differ by up to 32 pixels, including across
 the seam. `possible_blur_boundary` indicates at least eight coherent columns.
 Inspect the original image for remaining road markings, clipping and camera
 occlusion. The coordinates are approximate. This conservative filter can discard clear views.
+
+## Offline scene index (1.3)
+
+Keep a private inventory JSON outside the packages. All paths in the inventory
+are relative to that file. Obtain package and release digests from the trusted
+handoff. Use the original reviewed JSON files accepted by `--scene-review`.
+For example, replace the placeholders in this inventory:
+
+```json
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "root": "packages/route-a",
+      "sha256": "<acquisition-manifest.json SHA-256>",
+      "release": "<producer release SHA-256>",
+      "pins": "reviews/pins.json",
+      "reviews": [
+        {"revision": 1, "path": "reviews/route-a.json", "sha256": "<review SHA-256>"}
+      ]
+    }
+  ]
+}
+```
+
+Omit pins or reviews to inventory pending scenes. For an older collection
+supply `root`, `legacy: true` and `sha256` of info.csv. Legacy groups appear
+under `legacy_review_required`. Keep all review revisions in the inventory.
+Revision numbers increase per sequence. The newest review for each purpose
+controls that purpose. Unresolved history, location and quality checks apply
+to the entire scene. A reserved evaluation image cannot also be a route input,
+even when it appears in another package with the same image hash. Rebuild
+catalogs made with earlier selection rules. Frozen and previously used records
+stay protected.
+Repeated package digests share one entry per sequence. Separate packages
+retain provenance, including when images have the same hash.
+
+```sh
+python -m panocrawler scenes build inventory.json --index scenes.json
+python -m panocrawler scenes query --index scenes.json --purpose route --min-points 9 --max-spacing 12
+python -m panocrawler scenes query --index scenes.json --stratum difficult
+python -m panocrawler scenes query --index scenes.json --status all
+python -m panocrawler scenes read "$SCENE_ID" "$PANO_ID" --purpose route --segment 0 --index scenes.json > view.png
+```
+
+Use the returned scene `id`, segment `index` and its ordered `ids` in the read
+command. The Python API `panocrawler.tools.scene_index.read_views` accepts
+multiple IDs and returns unique observations and verified PNG bytes in source
+order. Keep the index private alongside the inventory. Rebuild after changing
+the inventory, manifests, pins or reviews. Failed builds preserve the previous
+index. Image contents are read during validation and on requested reads only.

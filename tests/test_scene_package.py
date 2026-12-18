@@ -8,9 +8,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from panocrawler.tools.scene_index import query, read_views, rebuild
 from panocrawler.tools.scene_package import verify_package
+from panocrawler.tools.scene_selection import (
+    qualifying_segments,
+    route_metrics,
+    select,
+    write_selection,
+)
 from panocrawler.tools.scenes import detail_loss, digest, save
-from panocrawler.tools.scene_selection import qualifying_segments, route_metrics, select, write_selection
 from run_acquisition import export_package
 
 RELEASE = "a" * 64
@@ -384,3 +390,173 @@ def test_one_boundary_excludes_the_whole_scene(dataset):
     assert len(result["observations"]) == 3
     review["frozen"] = True
     assert select(root, package, review)["disposition"] == "protected_history"
+
+
+@pytest.fixture
+def catalog_inputs(dataset, tmp_path):
+    metadata = dataset / "provider-metadata.json"
+    cache = json.loads(metadata.read_text())
+    for pid in cache:
+        cache[pid]["metadata"]["links"] = [{"panoId": other} for other in cache if other != pid]
+    save(metadata, cache)
+    root, pins = pack(dataset, source=fixture_source())
+    sha = digest(root / "acquisition-manifest.json")
+    save(tmp_path / "pins.json", {"capture_sources": {"group": {"sha256": pins["group"]["sha256"]}}})
+    review = dict(
+        schema_version=1,
+        sequence_id="group",
+        expected_release=RELEASE,
+        package_sha256=sha,
+        ordered_observation_ids=list("abc"),
+        historical_use="none_found",
+        historical_review_basis="fixture",
+        spatial_review=dict(
+            status="confirmed_nearby", changes="consistent", reviewer="test", basis="fixture"
+        ),
+        quality_review=dict(
+            reviewer="test",
+            basis="fixture",
+            illumination="consistent",
+            observations=dict.fromkeys("abc", "low_texture"),
+        ),
+        selection=dict(held_out_ids=["b"], max_cross_track_m=0.1),
+    )
+    first = tmp_path / "first.json"
+    save(first, review)
+    source = dict(
+        root="job/dataset",
+        sha256=sha,
+        release=RELEASE,
+        pins="pins.json",
+        reviews=[dict(path=first.name, sha256=digest(first), revision=1)],
+    )
+    spec = tmp_path / "inventory.json"
+    save(spec, {"schema_version": 1, "sources": [source, source]})
+    return root, spec, tmp_path / "index.json", source, review
+
+
+def test_catalog_rebuild_and_on_demand(catalog_inputs):
+    root, spec, index, source, review = catalog_inputs
+    first = rebuild(spec, index)
+    assert first["eligible"] == first["scenes"] == 1
+    assert rebuild(spec, index) == first
+    (entry,) = query(index, purpose="triplet", stratum="standard", min_points=3, max_spacing=6)
+    assert not query(index, purpose="route")
+    assert not query(index, max_spacing=5)
+    assert not query(index, stratum="difficult")
+    assert not query(index, min_points=4)
+    assert entry["segments"][0]["triplets"][0]["reference"] == "b"
+    assert not list(index.parent.glob("*.png"))
+    (root / "pano/b.png").unlink()
+    views = read_views(index, entry["id"], "triplet", 0, ["c", "a", "a"])
+    assert [v["pano_id"] for v, data in views] == ["a", "c"]
+    with pytest.raises(FileNotFoundError):
+        read_views(index, entry["id"], "triplet", 0, ["b"])
+    (root / "pano/a.png").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="changed"):
+        read_views(index, entry["id"], "triplet", 0, ["a"])
+    with pytest.raises(ValueError):
+        rebuild(spec, index)
+    assert digest(index) == first["sha256"]
+
+
+@pytest.mark.parametrize(
+    "reason,expected",
+    [("used", "protected_history"), ("large_blur", "excluded_blur"), ("unknown", "review_required")],
+)
+def test_catalog_review_revisions(catalog_inputs, reason, expected):
+    root, spec, index, source, review = catalog_inputs
+    rebuild(spec, index)
+    if reason == "large_blur":
+        review["quality_review"]["observations"]["b"] = reason
+    else:
+        review["historical_use"] = reason
+    revision = spec.parent / "second.json"
+    save(revision, review)
+    source["reviews"].insert(0, dict(path=revision.name, sha256=digest(revision), revision=2))
+    save(spec, {"schema_version": 1, "sources": [source]})
+    with pytest.raises(ValueError, match="rebuild"):
+        query(index)
+    rebuild(spec, index)
+    assert query(index) == []
+    (item,) = query(index, status=expected)
+    assert len(item["reviews"]) == 2
+    with pytest.raises(ValueError, match="unavailable"):
+        read_views(index, item["id"], "triplet", 0, ["a"])
+
+
+def test_catalog_missing_pin_legacy_and_cli(catalog_inputs, capsys):
+    from panocrawler.cli import main
+
+    root, spec, index, source, review = catalog_inputs
+    del source["pins"]
+    legacy = dict(root="raw", legacy=True, sha256=digest(spec.parent / "raw/info.csv"))
+    save(spec, {"schema_version": 1, "sources": [legacy, source]})
+    assert main(["scenes", "build", str(spec), "--index", str(index)]) == 0
+    assert json.loads(capsys.readouterr().out)["eligible"] == 0
+    assert main(["scenes", "query", "--index", str(index), "--status", "all"]) == 0
+    assert {e["status"] for e in json.loads(capsys.readouterr().out)} == {
+        "review_required",
+        "legacy_review_required",
+    }
+
+
+def test_shared_images_keep_distinct_provenance_and_protection(catalog_inputs, dataset):
+    root, spec, index, source, review = catalog_inputs
+    other, _ = pack(dataset, "other", fixture_source())
+    second = dict(source, root="other/dataset", sha256=digest(other / "acquisition-manifest.json"))
+    revised = spec.parent / "protected.json"
+    save(revised, dict(review, package_sha256=second["sha256"], frozen=True))
+    second["reviews"] = [dict(path=revised.name, sha256=digest(revised), revision=1)]
+    save(spec, dict(schema_version=1, sources=[source, second]))
+    assert rebuild(spec, index)["scenes"] == 2
+    assert len(query(index, status="protected_history")) == 2
+    assert query(index) == []
+
+
+def test_catalog_rejects_conflicting_revision(catalog_inputs):
+    _, spec, index, source, review = catalog_inputs
+    previous = rebuild(spec, index)
+    changed = spec.parent / "conflict.json"
+    save(changed, dict(review, frozen=True))
+    source["reviews"].append(dict(path=changed.name, sha256=digest(changed), revision=1))
+    save(spec, dict(schema_version=1, sources=[source]))
+    with pytest.raises(ValueError, match="conflicting review"):
+        rebuild(spec, index)
+    assert digest(index) == previous["sha256"]
+
+
+def test_catalog_cross_purpose_review_and_holdout(catalog_inputs):
+    _, spec, index, source, review = catalog_inputs
+    route = spec.parent / "route.json"
+    save(route, dict(review, selection={"purpose": "route"}))
+    source["reviews"].append(dict(path=route.name, sha256=digest(route), revision=2))
+    save(spec, dict(schema_version=1, sources=[source]))
+    rebuild(spec, index)
+    (entry,) = query(index, purpose="triplet")
+    assert query(index, purpose="route") == []
+    with pytest.raises(ValueError, match="outside selection"):
+        read_views(index, entry["id"], "route", 0, ["b"])
+
+    pending = spec.parent / "pending.json"
+    save(pending, dict(review, historical_use="unknown", selection={"purpose": "route"}))
+    source["reviews"].append(dict(path=pending.name, sha256=digest(pending), revision=3))
+    save(spec, dict(schema_version=1, sources=[source]))
+    rebuild(spec, index)
+    assert query(index) == []
+    with pytest.raises(ValueError, match="unavailable"):
+        read_views(index, entry["id"], "triplet", 0, ["b"])
+
+
+def test_shared_holdout_cannot_be_reused_as_route(catalog_inputs, dataset):
+    _, spec, index, source, review = catalog_inputs
+    other, _ = pack(dataset, "other", fixture_source())
+    second = dict(source, root="other/dataset", sha256=digest(other / "acquisition-manifest.json"))
+    revision = spec.parent / "other-route.json"
+    save(revision, dict(review, package_sha256=second["sha256"], selection={"purpose": "route"}))
+    second["reviews"] = [dict(path=revision.name, sha256=digest(revision), revision=1)]
+    save(spec, dict(schema_version=1, sources=[source, second]))
+    rebuild(spec, index)
+    assert len(query(index, purpose="triplet")) == 1
+    assert query(index, purpose="route") == []
+    assert len(query(index, status="all")) == 2
