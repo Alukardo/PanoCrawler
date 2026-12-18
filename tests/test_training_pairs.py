@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from PIL import Image
 
 from panocrawler.tools import training_pairs
 
@@ -122,7 +123,7 @@ class TestSameSequencePairSelector:
         label_dir = tmp_path / "temp" / "train_cond"
         source_dir.mkdir(parents=True)
         for name in ("a1", "a2", "b1"):
-            (source_dir / f"{name}.png").write_bytes(name.encode())
+            Image.new("L", (1024, 512), 120).save(source_dir / f"{name}.png")
         metadata_path = source_dir / "info.csv"
         manifest_path = source_dir / "sequence_manifest.csv"
         metadata_path.write_text(
@@ -151,3 +152,42 @@ class TestSameSequencePairSelector:
         count = training_pairs.build_training_pairs(metadata_path, sample_writer=writer)
         assert count == 2
         assert sorted(path.name for path in input_dir.iterdir()) == ["int00000.png", "int00001.png"]
+
+
+    def test_training_rejects_unselected_blurred_member(self, tmp_path, monkeypatch):
+        from argparse import Namespace
+        from panocrawler.tools.pipelines import run_training_pipeline
+
+        monkeypatch.delenv("PANOCRAWLER_IMAGES_ROOT", raising=False)
+        root = tmp_path / "images"
+        source = root / "pano"
+        source.mkdir(parents=True)
+        rows = ["pano_id,lat,lon,search_point_id"]
+        for group in ("bad", "good"):
+            for index in range(3):
+                pid = f"{group}{index}"
+                rows.append(f"{pid},1,2,{group}")
+                im = Image.new("L", (1024, 512), 120)
+                if pid == "bad2":
+                    for x in range(0, 1024, 2):
+                        im.paste(200, (x, 0, x+1, 352))
+                im.save(source / f"{pid}.png")
+        (root / "info.csv").write_text("\n".join(rows))
+        subset = root / "subset.csv"
+        subset.write_text("\n".join(r for r in rows if not r.startswith(("bad2", "good2"))))
+        manifest = root / "sequence_manifest.csv"
+        manifest.write_text("sequence_id,status,downloaded_count\nbad,ready,3\ngood,ready,3\n")
+        output = tmp_path / "pairs"
+        count = training_pairs.build_training_pairs(subset, source_dir=source,
+            sequence_manifest_path=manifest, output_dir=output)
+        assert count == 2
+        assert (source / "bad2.png").is_file()
+
+        config = {"images_root": str(root), "temp_dir": str(output),
+                  "training_pairs_config_file": str(tmp_path / "unused.yaml")}
+        args = Namespace(input=str(subset))
+        assert run_training_pipeline(args, config).success
+        assert len(list((output / "train_A").glob("*.png"))) == 2
+        (source / "good2.png").unlink()
+        assert not run_training_pipeline(args, config).success
+        assert len(list((output / "train_A").glob("*.png"))) == 2

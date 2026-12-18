@@ -12,6 +12,9 @@ Use `python -m panocrawler` in place of `main.py`. Move core settings from
 Use `train-pairs`, `audit`, `quality` and `visualize` for the former standalone
 tools. Check `PANOCRAWLER_IMAGES_ROOT` before processing existing data.
 Training pairs require ready sequences in the sequence manifest.
+The training exporter screens all available members before pairing. When
+using a filtered input, keep the complete info.csv beside the sequence
+manifest so omitted views participate in whole-scene blur screening.
 
 ## Release deployment
 

@@ -215,7 +215,7 @@ limits are unmet and quota is available. It owns no graph or download logic.
 
 - `SS-01..03`: verify package and review identity, exclude whole scenes on blur before segment screening,
   publish a separate selection via `run_acquisition.py --verify-package`.
-- `TP-01..03`: prepare output, generate training pairs, report.
+- `TP-01..03`: screen whole sequences and prepare output, generate training pairs, report.
 - `AU-01..03`: load metadata, analyze continuity, emit report.
 - `RV-01..03`: load source, revalidate graph, write separate outputs.
 - `QD-01..03`: collect candidates, build quality dataset, evaluate thresholds.

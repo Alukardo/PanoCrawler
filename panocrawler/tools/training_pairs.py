@@ -12,8 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Protocol, Sequence
 
+import numpy as np
 import yaml
+from PIL import Image
 
+from panocrawler.tools.scenes import identifier, loss_boundary
 from panorama.config import PROJECT_ROOT, resolve_project_path
 from panorama.sequence_store import ready_sequence_ids
 
@@ -312,6 +315,39 @@ def load_records(filename: Path) -> list[PanoramaRecord]:
     return records
 
 
+def screen_training_records(
+    filename: Path, source: Path, manifest: Path, *, require_ready: bool,
+    complete_metadata: Path | None = None,
+) -> list[PanoramaRecord]:
+    """Screen full sequences before selectors see any subset of their views."""
+    records = load_records(filename)
+    if require_ready:
+        ready = ready_sequence_ids(manifest, minimum_count=3)
+        records = [r for r in records if r.search_point_id in ready]
+    groups = {r.search_point_id for r in records}
+    complete = complete_metadata or manifest.parent / "info.csv"
+    members = records
+    if complete.is_file() and complete.resolve() != Path(filename).resolve():
+        members = load_records(complete) + records
+    rejected = set()
+    seen = set()
+    for record in members:
+        group = record.search_point_id
+        key = (group, record.pano_id)
+        if group not in groups or group in rejected or key in seen:
+            continue
+        seen.add(key)
+        path = source / (identifier(record.pano_id) + ".png")
+        with Image.open(path) as image:
+            if image.size != (1024, 512):
+                raise ValueError("Unexpected panorama size during training screening")
+            boundary = loss_boundary(np.asarray(image.convert("L")))
+        if boundary["possible_blur_boundary"]:
+            rejected.add(group)
+    log.info("Excluded %d of %d training groups for blur", len(rejected), len(groups))
+    return [r for r in records if r.search_point_id not in rejected]
+
+
 def build_training_pairs(
     filename: Path,
     pair_selector: PairSelector | None = None,
@@ -331,11 +367,21 @@ def build_training_pairs(
     Returns:
         Number of training pairs generated.
     """
-    records = load_records(filename)
+    source = getattr(sample_writer, "source_dir", None) or source_dir or SOURCE_DIR
+    records = screen_training_records(
+        filename, source, sequence_manifest_path or SEQUENCE_MANIFEST_PATH,
+        require_ready=pair_selector is None,
+    )
     settings = _cfg if project_config is None else load_training_pairs_config(project_cfg=project_config)
+    return _write_training_pairs(records, settings, source, output_dir, pair_selector, sample_writer)
+
+
+def _write_training_pairs(
+    records: list[PanoramaRecord], settings: dict[str, Any], source_dir: Path,
+    output_dir: Path | None, pair_selector: PairSelector | None = None,
+    sample_writer: SampleWriter | None = None,
+) -> int:
     if pair_selector is None:
-        ready_ids = ready_sequence_ids(sequence_manifest_path or SEQUENCE_MANIFEST_PATH, minimum_count=3)
-        records = [record for record in records if record.search_point_id in ready_ids]
         mode = str(settings.get("pair_selector_mode", "all_within_distance"))
         threshold = float(settings.get("distance_threshold", DISTANCE_THRESHOLD))
         pair_selector = make_pair_selector(mode, SquaredDegreeDistance(threshold))
@@ -369,7 +415,8 @@ def process_data(
 
 
 if __name__ == "__main__":
+    records = screen_training_records(METADATA_PATH, SOURCE_DIR, SEQUENCE_MANIFEST_PATH, require_ready=True)
     clean_output_dirs()
-    pairs = build_training_pairs(METADATA_PATH)
+    pairs = _write_training_pairs(records, _cfg, SOURCE_DIR, OUT_DIR)
     log.info("Training pairs generated: %d", pairs)
     log.info("Output: %s", INPUT_DIR.parent)

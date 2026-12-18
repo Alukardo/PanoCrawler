@@ -24,24 +24,24 @@ def run_training_pipeline(arguments: Any, config: Mapping[str, Any] | None = Non
     settings = training_pairs.load_training_pairs_config(project_cfg=dict(context.config))
     output_dir = resolve_project_config_path(settings.get("temp_dir", "temp"))
     output_dirs = [output_dir / "train_A", output_dir / "train_B", output_dir / "train_cond"]
-    metadata_path = Path(arguments.input) if arguments.input else resolve_dataset_path(
+    complete_metadata = resolve_dataset_path(
         context.config, context.config.get("metadata_path", "info.csv")
     )
+    metadata_path = Path(arguments.input) if arguments.input else complete_metadata
     source_dir = resolve_dataset_path(context.config, context.config.get("images_dir", "pano"))
     manifest_path = resolve_dataset_path(
         context.config, context.config.get("sequence_manifest_path", "sequence_manifest.csv")
     )
 
     def prepare(_context: ToolContext) -> None:
+        _context.values["records"] = training_pairs.screen_training_records(
+            metadata_path, source_dir, manifest_path, require_ready=True, complete_metadata=complete_metadata,
+        )
         training_pairs.clean_output_dirs(output_dirs)
 
     def generate(_context: ToolContext) -> None:
-        _context.values["samples"] = training_pairs.build_training_pairs(
-            metadata_path,
-            project_config=dict(_context.config),
-            sequence_manifest_path=manifest_path,
-            source_dir=source_dir,
-            output_dir=output_dir,
+        _context.values["samples"] = training_pairs._write_training_pairs(
+            _context.values.pop("records"), settings, source_dir, output_dir,
         )
 
     def report(_context: ToolContext) -> None:
@@ -51,7 +51,7 @@ def run_training_pipeline(arguments: Any, config: Mapping[str, Any] | None = Non
         "TrainingPairPipeline",
         "training/v1",
         [
-            FunctionStage(StageDefinition("TP-01", "prepare_output", "Prepare empty training output directories"), prepare),
+            FunctionStage(StageDefinition("TP-01", "prepare_output", "Screen complete sequences before preparing output"), prepare),
             FunctionStage(StageDefinition("TP-02", "generate_pairs", "Select and write bidirectional training pairs"), generate),
             FunctionStage(StageDefinition("TP-03", "report_result", "Report generated sample counts and paths"), report),
         ],
