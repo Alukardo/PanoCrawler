@@ -1,0 +1,238 @@
+"""Offline producer contract fixtures. All identities and images are synthetic."""
+
+import csv
+import json
+import sys
+
+import pytest
+from PIL import Image
+
+from panocrawler.tools.scene_package import verify_package
+from panocrawler.tools.scenes import digest, save
+from run_acquisition import export_package
+
+RELEASE = "a" * 64
+
+
+def write_table(path, rows):
+    with path.open("w", newline="") as output:
+        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    root = tmp_path / "raw"
+    (root / "pano").mkdir(parents=True)
+    rows, metadata = [], {}
+    for i, pid in enumerate("abc"):
+        Image.new("RGB", (1024, 512), (110 + i,) * 3).save(root / "pano" / (pid + ".png"))
+        rows.append(
+            dict(
+                pano_id=pid,
+                search_point_id="group",
+                step_index=i,
+                date="2020-01",
+                lat=0,
+                lon=i * 0.00005,
+            )
+        )
+        metadata[pid] = dict(
+            cached_at=100,
+            metadata=dict(
+                panoId=pid,
+                lat=0,
+                lng=i * 0.00005,
+                date="2020-01",
+                copyright="Photo by: Example",
+                reportProblemLink="private",
+                session="request-only",
+            ),
+        )
+    save(root / "provider-metadata.json", metadata)
+    write_table(root / "info.csv", rows)
+    write_table(
+        root / "sequence_manifest.csv",
+        [dict(sequence_id="group", status="ready", planned_count=3, downloaded_count=3)],
+    )
+    write_table(
+        root / "sequence_edges.csv",
+        [
+            dict(
+                sequence_id="group",
+                from_step=i,
+                to_step=i + 1,
+                from_pano_id=a,
+                to_pano_id=b,
+                distance_m=5.56,
+            )
+            for i, (a, b) in enumerate(("ab", "bc"))
+        ],
+    )
+    return root
+
+
+def pack(dataset, name="job", source=None):
+    job = dataset.parent / name
+    job.mkdir()
+    trusted = {}
+    if source:
+        path = job / "evidence.json"
+        save(path, source)
+        trusted["group"] = {"path": path, "sha256": digest(path)}
+    export_package(
+        dataset,
+        job,
+        dict(job_id="job", extra="private"),
+        dict(release_sha256=RELEASE, runtime={}),
+        sources=trusted,
+    )
+    return job / "dataset", trusted
+
+
+def fixture_source():
+    return dict(
+        basis="recorded_capture_session",
+        session_id="device-001",
+        observations=[
+            dict(pano_id=pid, captured_at=f"2020-01-01T00:00:0{i}+00:00", time_precision="second")
+            for i, pid in enumerate("abc")
+        ],
+    )
+
+
+def test_no_session_or_texture_inference(dataset):
+    root, _ = pack(dataset)
+    first = verify_package(root, RELEASE)
+    assert first == verify_package(root, RELEASE)
+    report = first["scenes"][0]
+    assert report["capture_status"] == "unknown"
+    assert report["capture_evidence"] is None
+    assert "possible_large_blur" not in report["flags"]
+    assert report["observations"][0]["quality"]["low_texture_tiles"] == 32
+    assert "private" not in (root / "provider-metadata.json").read_text()
+    assert "private" not in (root / "acquisition-manifest.json").read_text()
+    assert "private" in (dataset / "provider-metadata.json").read_text()
+    assert report == verify_package(root, RELEASE)["scenes"][0]
+    second, _ = pack(dataset, "second")
+    assert digest(root / "scenes/group/review-v2.json") == digest(second / "scenes/group/review-v2.json")
+
+
+def test_session_pin_and_tamper(dataset):
+    root, pins = pack(dataset, source=fixture_source())
+    scene = verify_package(root, RELEASE, pins)["scenes"][0]
+    assert scene["capture_status"] == "verified"
+    assert scene["source_pin_verified"] and scene["evaluation_observations"] == ["b"]
+    assert not verify_package(root, RELEASE)["scenes"][0]["capture_evidence"]
+    (root / "scenes/group/source.json").write_text("{}")
+    with pytest.raises(ValueError, match="member changed"):
+        verify_package(root, RELEASE, pins)
+
+
+@pytest.mark.parametrize("fault", ["basis", "order", "group", "job", "month", "precision", "extra"])
+def test_reject_false_source(dataset, fault):
+    source = fixture_source()
+    if fault == "basis":
+        source["basis"] = "request_session"
+    if fault == "order":
+        source["observations"].reverse()
+    if fault in ("group", "job"):
+        source["session_id"] = fault
+    if fault == "month":
+        source["observations"][0]["captured_at"] = "2021-02-04T00:00:00Z"
+    if fault == "precision":
+        source["observations"][0]["time_precision"] = "month"
+    if fault == "extra":
+        source["link"] = "private"
+    with pytest.raises(ValueError):
+        pack(dataset, source=source)
+
+
+def test_duplicate_views_and_wrong_step(dataset):
+    (dataset / "pano/b.png").write_bytes((dataset / "pano/a.png").read_bytes())
+    root, _ = pack(dataset)
+    assert verify_package(root, RELEASE)["scenes"][0]["evaluation_observations"] == []
+    path = dataset / "sequence_edges.csv"
+    path.write_text(path.read_text().replace("0,1,a,b", "0,2,a,b"))
+    with pytest.raises(ValueError, match="edge mismatch"):
+        pack(dataset, "bad")
+
+
+def test_unpinned_source_and_manifest_tamper(dataset):
+    root, pins = pack(dataset, source=fixture_source())
+    pins["group"]["sha256"] = "0" * 64
+    report = verify_package(root, RELEASE, pins)["scenes"][0]
+    assert report["capture_status"] == "conflict"
+    assert all(p["captured_at"] is None for p in report["observations"])
+    assert "capture_source_unverified" in report["flags"]
+    path = root / "acquisition-manifest.json"
+    original = json.loads(path.read_text())
+    original["images"][0]["step_index"] = 2
+    save(path, original)
+    with pytest.raises(ValueError, match="order"):
+        verify_package(root, RELEASE)
+
+
+def test_legacy_read_only(dataset):
+    before = digest(dataset / "info.csv")
+    assert verify_package(dataset, RELEASE) == dict(
+        status="legacy_review_required", groups=1, observations=3
+    )
+    assert digest(dataset / "info.csv") == before
+
+
+def test_reciprocal_links_allow_only_inference(dataset):
+    path = dataset / "provider-metadata.json"
+    cache = json.loads(path.read_text())
+    for pid in cache:
+        cache[pid]["metadata"]["links"] = [{"panoId": other} for other in cache if other != pid]
+    save(path, cache)
+    root, _ = pack(dataset)
+    report = verify_package(root, RELEASE)["scenes"][0]
+    assert report["schema_version"] == 2
+    assert report["capture_status"] == "inferred"
+    assert report["capture_evidence"] is None
+
+
+def test_prior_review_replay(dataset):
+    from panocrawler.tools.scene_package import build_reviews
+
+    root, _ = pack(dataset)
+    path = root / "acquisition-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["scene_schema_version"] = 1
+    (root / "scenes/group/review-v2.json").unlink()
+    build_reviews(root, manifest, {}, writing=True)
+    item = next(f for f in manifest["files"] if f["path"].endswith("review-v2.json"))
+    prior = root / "scenes/group/review-v1.json"
+    item.update(path="scenes/group/review-v1.json", sha256=digest(prior), bytes=prior.stat().st_size)
+    save(path, manifest)
+    assert verify_package(root, RELEASE)["scenes"][0]["schema_version"] == 1
+
+
+def test_external_pin_cli(dataset, monkeypatch, capsys):
+    from run_acquisition import main
+
+    root, pins = pack(dataset, source=fixture_source())
+    pin_file = dataset.parent / "pins.json"
+    record = {"capture_sources": {"group": {"sha256": pins["group"]["sha256"]}}}
+    save(pin_file, record)
+    args = [
+        "run_acquisition.py",
+        "--verify-package",
+        str(root),
+        "--expected-release",
+        RELEASE,
+        "--capture-pins",
+    ]
+    monkeypatch.setattr(sys, "argv", [*args, str(pin_file)])
+    main()
+    scene = json.loads(capsys.readouterr().out)["scenes"][0]
+    assert scene["capture_status"] == "verified"
+    save(pin_file, {"capture_sources": {"group": {"sha256": "invalid"}}})
+    with pytest.raises(ValueError, match="digest"):
+        main()
+    monkeypatch.setattr(sys, "argv", [*args, str(root / "acquisition-manifest.json")])
+    with pytest.raises(ValueError, match="external"):
+        main()
