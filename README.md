@@ -44,7 +44,7 @@ manifest so omitted views participate in whole-scene blur screening.
 
 ## Release deployment
 
-Build a clean release with `python build_release.py v1.0.0 /path/to/output`.
+Build a clean release with `python build_release.py v1.3.0 /path/to/output`.
 The output directory must be new. The builder exports the specified Git commit
 and records each file's size and SHA-256. Install requirements in the target
 environment. Keep service configuration, credentials and job data outside
@@ -269,7 +269,7 @@ lighting review. These are triage settings. Confirm scene boundaries, shadows,
 texture and equipment defects visually. The receiving project manages historical
 use, reference eligibility and experiment decisions.
 
-## Offline scene selection (1.2 development)
+## Offline scene selection (1.2)
 
 After whole-scene acquisition, run the verifier with a separately reviewed
 JSON file and a fresh revision path outside the package. Use a trusted release
@@ -351,7 +351,7 @@ the seam. `possible_blur_boundary` indicates at least eight coherent columns.
 Inspect the original image for remaining road markings, clipping and camera
 occlusion. The coordinates are approximate. This conservative filter can discard clear views.
 
-## Offline scene index (1.3 development)
+## Offline scene index (1.3)
 
 Keep a private inventory JSON outside the packages. All paths in the inventory
 are relative to that file. Obtain package and release digests from the trusted

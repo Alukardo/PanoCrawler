@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0
+
+- Build a local scene catalog from pinned inputs and versioned reviews.
+- Query by purpose, stratum, spacing and point count. Read selected PNGs by
+  verified reference and protect reserved and previously used images across packages.
+
+## 1.2.0
+
+- Screen entire sequences for blur boundaries before selection and training export.
+- Evaluate coverage and held-out references on continuous segments.
+
+## 1.1.0
+
+- Package ordered observations with public source evidence and verify capture pins offline.
+- Keep missing or conflicting evidence visible during review.
+
 ## 1.1.0-rc.2 (candidate)
 
 - Accept independent digest files through `--capture-pins` during offline
