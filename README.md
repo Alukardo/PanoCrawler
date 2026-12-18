@@ -379,7 +379,11 @@ Omit pins or reviews to inventory pending scenes. For an older collection
 supply `root`, `legacy: true` and `sha256` of info.csv. Legacy groups appear
 under `legacy_review_required`. Keep all review revisions in the inventory.
 Revision numbers increase per sequence. The newest review for each purpose
-controls that purpose. Frozen and previously used records stay protected.
+controls that purpose. Unresolved history, location and quality checks apply
+to the entire scene. A reserved evaluation image cannot also be a route input,
+even when it appears in another package with the same image hash. Rebuild
+catalogs made with earlier selection rules. Frozen and previously used records
+stay protected.
 Repeated package digests share one entry per sequence. Separate packages
 retain provenance, including when images have the same hash.
 

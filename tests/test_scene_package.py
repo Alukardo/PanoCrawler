@@ -524,3 +524,39 @@ def test_catalog_rejects_conflicting_revision(catalog_inputs):
     with pytest.raises(ValueError, match="conflicting review"):
         rebuild(spec, index)
     assert digest(index) == previous["sha256"]
+
+
+def test_catalog_cross_purpose_review_and_holdout(catalog_inputs):
+    _, spec, index, source, review = catalog_inputs
+    route = spec.parent / "route.json"
+    save(route, dict(review, selection={"purpose": "route"}))
+    source["reviews"].append(dict(path=route.name, sha256=digest(route), revision=2))
+    save(spec, dict(schema_version=1, sources=[source]))
+    rebuild(spec, index)
+    (entry,) = query(index, purpose="triplet")
+    assert query(index, purpose="route") == []
+    with pytest.raises(ValueError, match="outside selection"):
+        read_views(index, entry["id"], "route", 0, ["b"])
+
+    pending = spec.parent / "pending.json"
+    save(pending, dict(review, historical_use="unknown", selection={"purpose": "route"}))
+    source["reviews"].append(dict(path=pending.name, sha256=digest(pending), revision=3))
+    save(spec, dict(schema_version=1, sources=[source]))
+    rebuild(spec, index)
+    assert query(index) == []
+    with pytest.raises(ValueError, match="unavailable"):
+        read_views(index, entry["id"], "triplet", 0, ["b"])
+
+
+def test_shared_holdout_cannot_be_reused_as_route(catalog_inputs, dataset):
+    _, spec, index, source, review = catalog_inputs
+    other, _ = pack(dataset, "other", fixture_source())
+    second = dict(source, root="other/dataset", sha256=digest(other / "acquisition-manifest.json"))
+    revision = spec.parent / "other-route.json"
+    save(revision, dict(review, package_sha256=second["sha256"], selection={"purpose": "route"}))
+    second["reviews"] = [dict(path=revision.name, sha256=digest(revision), revision=1)]
+    save(spec, dict(schema_version=1, sources=[source, second]))
+    rebuild(spec, index)
+    assert len(query(index, purpose="triplet")) == 1
+    assert query(index, purpose="route") == []
+    assert len(query(index, status="all")) == 2

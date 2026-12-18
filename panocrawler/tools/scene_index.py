@@ -69,11 +69,21 @@ def _entry(root, package, scene, revisions):
             *(result["blur_trigger_ids"] for result in current.values())
         )
     )
+    entry["held_out_ids"] = current.get("triplet", {}).get("selection", {}).get("held_out_ids", [])
     if any(r["disposition"] == "protected_history" for r in entry["reviews"]):
         entry["status"] = "protected_history"
         return entry
     if any(r["disposition"] == "excluded_blur" for r in current.values()):
         entry["status"] = "excluded_blur"
+        return entry
+    shared_blockers = {
+        "history",
+        "location",
+        "illumination_or_review",
+        "season_or_construction_review",
+        "pending_observations",
+    }
+    if any(shared_blockers.intersection(r["blockers"]) for r in current.values()):
         return entry
     for purpose, result in sorted(current.items()):
         metrics = result["metrics"]
@@ -169,6 +179,12 @@ def rebuild(spec_path: Path, output: Path):
         for v in e.get("views", [])
         if v["pano_id"] in e["blur_trigger_ids"]
     }
+    reserved = {
+        v["image_sha256"]
+        for e in entries
+        for v in e.get("views", [])
+        if v["pano_id"] in e["held_out_ids"]
+    }
     for entry in entries:
         if entry["status"] != "eligible":
             continue
@@ -177,9 +193,21 @@ def rebuild(spec_path: Path, output: Path):
             entry.update(status="protected_history", segments=[])
         elif hashes & excluded_images:
             entry.update(status="excluded_blur", segments=[])
+        elif hashes & reserved:
+            held = {v["pano_id"] for v in entry["views"] if v["image_sha256"] in reserved}
+            entry["segments"] = [
+                segment
+                for segment in entry["segments"]
+                if not held.intersection(segment["ids"]).difference(
+                    entry["held_out_ids"] if segment["purpose"] == "triplet" else ()
+                )
+            ]
+            if not entry["segments"]:
+                entry["status"] = "review_required"
     check(output not in inputs, "output overlaps input")
     catalog = {
         "format": FORMAT,
+        "selection_version": 2,
         "roots": roots,
         "scenes": entries,
         "inputs": {os.path.relpath(p, output.parent): sha for p, sha in inputs.items()},
@@ -209,6 +237,7 @@ def _check_inputs(path, catalog):
 def _load(path):
     catalog = read(path)
     check(catalog["format"] == FORMAT, "unsupported catalog")
+    check(catalog.get("selection_version") == 2, "selection rules changed, rebuild required")
     _check_inputs(path, catalog)
     return catalog
 
